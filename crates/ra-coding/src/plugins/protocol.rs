@@ -7,7 +7,7 @@ use super::marketplace::MarketplacePluginSource;
 use super::{ConfiguredMarketplacePlugin, PluginReadOutcome, PluginServices};
 use ra_protocol::{
     frame::JsonRpcErrorObject,
-    server::{PluginManagement, protocol as wire},
+    server::{PluginConfigQueue, PluginManagement, protocol as wire},
 };
 use serde::Serialize;
 use std::sync::Arc;
@@ -34,13 +34,35 @@ fn json(value: impl Serialize) -> Result<serde_json::Value, JsonRpcErrorObject> 
 }
 #[async_trait::async_trait]
 impl PluginManagement for PluginRequestProcessor {
+    async fn handle(
+        &self,
+        request: wire::PluginManagementRequest,
+    ) -> Result<serde_json::Value, JsonRpcErrorObject> {
+        Box::pin(self.handle_request(request, None)).await
+    }
+
+    async fn handle_with_config_queue(
+        &self,
+        request: wire::PluginManagementRequest,
+        queue: PluginConfigQueue,
+    ) -> Result<serde_json::Value, JsonRpcErrorObject> {
+        Box::pin(self.handle_request(request, Some(queue))).await
+    }
+
+    fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.services.subscribe()
+    }
+}
+
+impl PluginRequestProcessor {
     #[allow(
         clippy::too_many_lines,
         reason = "One arm per method, as Codex's dispatch has."
     )]
-    async fn handle(
+    async fn handle_request(
         &self,
         request: wire::PluginManagementRequest,
+        config_queue: Option<PluginConfigQueue>,
     ) -> Result<serde_json::Value, JsonRpcErrorObject> {
         let services = &self.services;
         match request {
@@ -80,6 +102,7 @@ impl PluginManagement for PluginRequestProcessor {
                 services
                     .plugins
                     .maybe_start_non_curated_plugin_cache_refresh(&context, &outcome.marketplaces);
+                services.start_installed_bundle_sync(config_queue);
                 // Keep the source exact-name trigger; the API-key curated catalog does not fetch.
                 let featured_plugin_ids = if outcome
                     .marketplaces
@@ -113,12 +136,22 @@ impl PluginManagement for PluginRequestProcessor {
                         .collect(),
                 })
             }
+            wire::PluginManagementRequest::PluginReconcile(params) => {
+                tracing::debug!(reason = ?params.reason, "reconciling installed plugin bundles");
+                json(
+                    services
+                        .reconcile_installed_bundles(config_queue)
+                        .await
+                        .map_err(internal)?,
+                )
+            }
             wire::PluginManagementRequest::PluginInstalled(params) => {
                 let context = services
                     .config_manager
                     .marketplace_context(params.cwds.unwrap_or_default())
                     .await
                     .map_err(internal)?;
+                services.start_installed_bundle_sync(config_queue);
                 let suggestions = params.install_suggestion_plugin_names.unwrap_or_default();
                 let manager = services.plugins.clone();
                 let mut outcome = tokio::task::spawn_blocking(move || {
@@ -453,9 +486,6 @@ impl PluginManagement for PluginRequestProcessor {
             }
             _ => Err(invalid("unsupported plugin operation")),
         }
-    }
-    fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
-        self.services.subscribe()
     }
 }
 fn source(source: MarketplacePluginSource) -> wire::PluginSource {

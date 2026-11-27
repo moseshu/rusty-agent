@@ -109,6 +109,7 @@ pub use self::gateway_oauth::GatewayOAuth;
 pub use self::mcp::McpRuntimeControl;
 mod plugin_management;
 pub use self::permission_requests::ThreadServerRequests;
+pub use self::plugin_management::PluginConfigQueue;
 pub use self::plugin_management::PluginManagement;
 pub use self::product_runtime::{ThreadProductBinding, ThreadProductRuntime};
 pub use self::session_source::{

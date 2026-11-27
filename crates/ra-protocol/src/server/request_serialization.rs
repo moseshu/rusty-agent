@@ -15,8 +15,7 @@
 //! # Differences from Codex
 //!
 //! Codex's scopes also cover thread paths, processes, file watches, fuzzy file search sessions
-//! and MCP logins; those come with the methods that use them. Its app-owned background entries
-//! only serve account-backed remote plugin hook trust, which is not part of this product.
+//! and MCP logins; those come with the methods that use them.
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::future::Future;
@@ -72,7 +71,7 @@ impl RequestSerializationQueueKey {
 
 /// A request waiting for its turn, with the gate of the connection that sent it.
 pub(crate) struct QueuedInitializedRequest {
-    gate: Arc<ConnectionRpcGate>,
+    gate: Option<Arc<ConnectionRpcGate>>,
     future: BoxFutureUnit,
 }
 
@@ -82,7 +81,7 @@ impl QueuedInitializedRequest {
         future: impl Future<Output = ()> + Send + 'static,
     ) -> Self {
         Self {
-            gate,
+            gate: Some(gate),
             future: Box::pin(future),
         }
     }
@@ -90,7 +89,11 @@ impl QueuedInitializedRequest {
     /// Runs the request if its connection's gate is still open.
     pub(crate) async fn run(self) {
         let Self { gate, future } = self;
-        gate.run(future).await;
+        if let Some(gate) = gate {
+            gate.run(future).await;
+        } else {
+            future.await;
+        }
     }
 }
 
@@ -116,9 +119,13 @@ impl RequestSerializationQueues {
         let mut queues = self.inner.lock().await;
         for queue in queues.values_mut() {
             let previous_len = queue.requests.len();
-            queue
-                .requests
-                .retain(|request| !request.request.gate.is_closed());
+            queue.requests.retain(|request| {
+                !request
+                    .request
+                    .gate
+                    .as_ref()
+                    .is_some_and(|gate| gate.is_closed())
+            });
             if queue.requests.len() != previous_len {
                 queue.changed.notify_one();
             }
@@ -156,6 +163,15 @@ impl RequestSerializationQueues {
             let span = tracing::debug_span!("app_server.serialized_request_queue", ?key);
             tokio::spawn(async move { queues.drain(key).await }.instrument(span));
         }
+    }
+
+    pub(crate) async fn enqueue_config_background(&self, future: BoxFutureUnit) {
+        self.enqueue(
+            RequestSerializationQueueKey::Global("config"),
+            RequestSerializationAccess::Exclusive,
+            QueuedInitializedRequest { gate: None, future },
+        )
+        .await;
     }
 
     async fn drain(self, key: RequestSerializationQueueKey) {

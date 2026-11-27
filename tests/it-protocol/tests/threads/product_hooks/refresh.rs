@@ -16,25 +16,45 @@ pub(super) async fn server_with_plugins_and_builder(
     home: &HooksHome,
     builder: ConfigBuilder,
 ) -> (Server, Arc<PluginServices>) {
+    server_with_plugins_and_source(home, builder, None).await
+}
+
+pub(super) async fn server_with_plugins_and_source(
+    home: &HooksHome,
+    builder: ConfigBuilder,
+    source: Option<Arc<dyn ra_coding::plugins::InstalledPluginSource>>,
+) -> (Server, Arc<PluginServices>) {
+    let (app, services) = app_with_plugins_and_source(home, builder, source).await;
+    let app = app.with_plugin_management(services.protocol_adapter());
+    (Server::run(app, home.store.clone()), services)
+}
+
+pub(super) async fn app_with_plugins_and_source(
+    home: &HooksHome,
+    builder: ConfigBuilder,
+    source: Option<Arc<dyn ra_coding::plugins::InstalledPluginSource>>,
+) -> (AppServer, Arc<PluginServices>) {
     let root = home.workspace.path().canonicalize().unwrap();
     let product_home = home.home.path().canonicalize().unwrap();
     let config = home.config_builder().build().await.unwrap();
-    let services = PluginServices::new(
-        PluginConfigManager::new(
-            ra_executor::LOCAL_FS.clone(),
-            absolute(&product_home),
-            absolute(&root),
-            ra_config::ConfigLoadOptions::from(LoaderOverrides {
-                managed_config_path: Some(product_home.join("managed_config.toml")),
-                system_config_path: Some(product_home.join("system_config.toml")),
-                system_requirements_path: Some(product_home.join("requirements.toml")),
-                ..LoaderOverrides::without_managed_config_for_tests()
-            }),
-            Arc::new(ra_config::NoopThreadConfigLoader),
-            config.http_client_factory().clone(),
-        ),
-        Arc::new(HostSkillsService::new(absolute(&product_home), false)),
+    let manager = PluginConfigManager::new(
+        ra_executor::LOCAL_FS.clone(),
+        absolute(&product_home),
+        absolute(&root),
+        ra_config::ConfigLoadOptions::from(LoaderOverrides {
+            managed_config_path: Some(product_home.join("managed_config.toml")),
+            system_config_path: Some(product_home.join("system_config.toml")),
+            system_requirements_path: Some(product_home.join("requirements.toml")),
+            ..LoaderOverrides::without_managed_config_for_tests()
+        }),
+        Arc::new(ra_config::NoopThreadConfigLoader),
+        config.http_client_factory().clone(),
     );
+    let skills = Arc::new(HostSkillsService::new(absolute(&product_home), false));
+    let services = match source {
+        Some(source) => PluginServices::with_installed_plugin_source(manager, skills, source),
+        None => PluginServices::new(manager, skills),
+    };
     let host = CodingHost::open(&root)
         .unwrap()
         .with_plugin_skills(services.clone());
@@ -52,9 +72,8 @@ pub(super) async fn server_with_plugins_and_builder(
         .unwrap()
         .with_thread_store(home.store.clone())
         .with_thread_factory(Arc::new(factory))
-        .with_thread_unload_delay(Duration::ZERO)
-        .with_plugin_management(services.protocol_adapter());
-    (Server::run(app, home.store.clone()), services)
+        .with_thread_unload_delay(Duration::ZERO);
+    (app, services)
 }
 
 #[tokio::test]
@@ -379,7 +398,7 @@ async fn ordinary_config_writes_wait_for_an_explicit_reload_before_changing_load
     assert_eq!((log_lines(&old), log_lines(&new)), (3, 1));
 }
 
-fn write_reload_probe_server(home: &HooksHome) -> PathBuf {
+pub(super) fn write_reload_probe_server(home: &HooksHome) -> PathBuf {
     let fixture = home.path("mcp_server.py");
     std::fs::write(
         &fixture,

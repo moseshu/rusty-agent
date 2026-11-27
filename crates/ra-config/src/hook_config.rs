@@ -263,6 +263,9 @@ pub struct HookStateToml {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     /// The normalized handler hash the user previously trusted.
     pub trusted_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The synchronized plugin bundle contents covered by the approval.
+    pub trusted_content_hash: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -85,6 +85,9 @@ pub enum TargetCuratedMarketplace {
     OpenAiApi,
 }
 
+pub(crate) const PRODUCT_TARGET_CURATED_MARKETPLACE: TargetCuratedMarketplace =
+    TargetCuratedMarketplace::OpenAiApi;
+
 enum PluginLoadScope<'a> {
     AllCapabilities {
         restriction_product: Option<Product>,
@@ -130,6 +133,7 @@ pub(crate) fn log_plugin_load_errors(plugins: &[LoadedPlugin<McpServerConfig>]) 
 // Keep validated policy with the existing snapshot inputs instead of reparsing layers.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn load_plugins_from_layer_stack(
+    configured_plugins: HashMap<String, PluginConfig>,
     config_layer_stack: &ConfigLayerStack,
     plugin_policy: &ra_config::types::PluginsConfigToml,
     store: &PluginStore,
@@ -138,8 +142,8 @@ pub(crate) async fn load_plugins_from_layer_stack(
     skill_root_loader: &dyn SkillRootLoader<PluginSkillRoot>,
 ) -> Vec<LoadedPlugin<McpServerConfig>> {
     let skill_config_rules = skill_config_rules_from_stack(config_layer_stack);
-    load_plugins_from_layer_stack_with_scope(
-        config_layer_stack,
+    load_configured_plugins(
+        configured_plugins,
         plugin_policy,
         store,
         PluginLoadScope::AllCapabilities {
@@ -152,14 +156,12 @@ pub(crate) async fn load_plugins_from_layer_stack(
     .await
 }
 
-async fn load_plugins_from_layer_stack_with_scope(
-    config_layer_stack: &ConfigLayerStack,
+async fn load_configured_plugins(
+    mut configured_plugins: HashMap<String, PluginConfig>,
     plugin_policy: &ra_config::types::PluginsConfigToml,
     store: &PluginStore,
     scope: PluginLoadScope<'_>,
 ) -> Vec<LoadedPlugin<McpServerConfig>> {
-    let mut configured_plugins =
-        configured_plugins_from_stack(config_layer_stack, store.codex_home().as_path());
     for (plugin_id, plugin) in &mut configured_plugins {
         plugin.enabled =
             Some(plugin.enabled.unwrap_or(true) && plugin_policy.allows_plugin(plugin_id));
@@ -196,8 +198,23 @@ pub async fn load_plugin_hooks_from_layer_stack(
     store: &PluginStore,
     target_curated_marketplace: TargetCuratedMarketplace,
 ) -> PluginHookLoadOutcome {
-    let mut plugins = load_plugins_from_layer_stack_with_scope(
-        config_layer_stack,
+    load_configured_plugin_hooks(
+        configured_plugins_from_stack(config_layer_stack, store.codex_home().as_path()),
+        plugin_policy,
+        store,
+        target_curated_marketplace,
+    )
+    .await
+}
+
+pub(crate) async fn load_configured_plugin_hooks(
+    configured_plugins: HashMap<String, PluginConfig>,
+    plugin_policy: &PluginsConfigToml,
+    store: &PluginStore,
+    target_curated_marketplace: TargetCuratedMarketplace,
+) -> PluginHookLoadOutcome {
+    let mut plugins = load_configured_plugins(
+        configured_plugins,
         plugin_policy,
         store,
         PluginLoadScope::HooksOnly,
@@ -227,12 +244,20 @@ pub(crate) fn plugin_is_eligible_for_target_marketplace(
     let Ok(plugin_id) = PluginId::parse(plugin_key) else {
         return true;
     };
+    marketplace_is_eligible_for_target(&plugin_id.marketplace_name, target_curated_marketplace)
+}
+
+pub(crate) fn marketplace_is_eligible_for_target(
+    marketplace_name: &str,
+    target_curated_marketplace: TargetCuratedMarketplace,
+) -> bool {
     match target_curated_marketplace {
         TargetCuratedMarketplace::OpenAi => {
-            plugin_id.marketplace_name != crate::plugins::OPENAI_API_CURATED_MARKETPLACE_NAME
+            marketplace_name != crate::plugins::OPENAI_API_CURATED_MARKETPLACE_NAME
         }
         TargetCuratedMarketplace::OpenAiApi => {
-            plugin_id.marketplace_name != crate::plugins::OPENAI_CURATED_MARKETPLACE_NAME
+            marketplace_name != crate::plugins::OPENAI_CURATED_MARKETPLACE_NAME
+                && marketplace_name != super::installed_bundle_sync::GLOBAL_MARKETPLACE
         }
     }
 }

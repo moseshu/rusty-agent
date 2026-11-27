@@ -139,6 +139,12 @@ pub use mentions::{
 };
 pub use render::{render_explicit_plugin_instructions, render_plugins_section};
 
+pub(crate) mod installed_bundle_sync;
+pub use installed_bundle_sync::{
+    InstalledPluginBundle, InstalledPluginDiscoverability, InstalledPluginScope,
+    InstalledPluginSource,
+};
+
 mod services;
 pub use services::{
     ConsumerBinding, ConsumerReconcile, PluginConfigManager, PluginServices, PluginSnapshot,

@@ -99,6 +99,41 @@ url = "https://github.com/example/allowed.git"
 }
 
 #[test]
+fn local_marketplaces_cannot_claim_remote_cache_names() -> Result<()> {
+    let codex_home = TempDir::new()?;
+    let source = TempDir::new()?;
+    write_marketplace_source(source.path(), "local package")?;
+    let manifest = source.path().join(".agents/plugins/marketplace.json");
+    for reserved in [
+        "workspace-directory",
+        "openai-curated-remote",
+        "created-by-me-remote",
+        "workspace-shared-with-me",
+        "workspace-shared-with-me-private",
+        "workspace-shared-with-me-unlisted",
+    ] {
+        fs::write(
+            &manifest,
+            serde_json::json!({"name":reserved, "plugins":[]}).to_string(),
+        )?;
+        let error = add_marketplace_sync_with_cloner(
+            codex_home.path(),
+            &ConfigRequirements::default(),
+            MarketplaceAddRequest {
+                source: source.path().display().to_string(),
+                ref_name: None,
+                sparse_paths: Vec::new(),
+            },
+            |_, _, _, _| panic!("local marketplaces do not clone"),
+        )
+        .expect_err("reserved cache name should be rejected");
+        assert!(error.to_string().contains("is reserved"), "{error}");
+    }
+    assert!(!codex_home.path().join(ra_config::CONFIG_TOML_FILE).exists());
+    Ok(())
+}
+
+#[test]
 fn add_marketplace_sync_installs_local_directory_source_and_updates_config() -> Result<()> {
     let codex_home = TempDir::new()?;
     let source_root = TempDir::new()?;

@@ -5,6 +5,7 @@
     reason = "Preserve the source plugin-management service operations."
 )]
 use super::experimental_feature::{apply_runtime_feature_enablement, feature_config_error};
+use super::installed_bundle_sync::InstalledPluginSync;
 use super::marketplace::MarketplaceListError;
 use super::marketplace_add::{MarketplaceAddOutcome, MarketplaceAddRequest, add_marketplace};
 use super::marketplace_remove::{
@@ -312,13 +313,32 @@ pub struct PluginServices {
     changes: watch::Sender<u64>,
     thread_changes: watch::Sender<ThreadConfigGeneration>,
     // Direct callers receive the same serialization as app-server's global config queue.
-    writes: Mutex<()>,
+    pub(super) writes: Mutex<()>,
     // Loaded threads' runtime refreshes, which a write asking to reload user config waits for.
     thread_reloads: std::sync::Mutex<Vec<Weak<ThreadConfigRefresh>>>,
+    pub(super) installed_plugin_sync: Option<InstalledPluginSync>,
     pub(crate) api_key_model_discovery: ApiKeyModelDiscovery,
 }
 impl PluginServices {
     pub fn new(config_manager: PluginConfigManager, skills: Arc<HostSkillsService>) -> Arc<Self> {
+        Self::with_installed_plugin_sync(config_manager, skills, None)
+    }
+
+    /// Creates services using an explicitly selected, trusted installed-bundle catalog.
+    pub fn with_installed_plugin_source(
+        config_manager: PluginConfigManager,
+        skills: Arc<HostSkillsService>,
+        source: Arc<dyn super::InstalledPluginSource>,
+    ) -> Arc<Self> {
+        let installed_plugin_sync = InstalledPluginSync::new(config_manager.home(), source);
+        Self::with_installed_plugin_sync(config_manager, skills, Some(installed_plugin_sync))
+    }
+
+    fn with_installed_plugin_sync(
+        config_manager: PluginConfigManager,
+        skills: Arc<HostSkillsService>,
+        installed_plugin_sync: Option<InstalledPluginSync>,
+    ) -> Arc<Self> {
         let plugins = Arc::new(PluginsManager::new(
             config_manager.home().to_path_buf(),
             skills.clone(),
@@ -331,6 +351,7 @@ impl PluginServices {
             thread_changes: watch::channel(ThreadConfigGeneration::default()).0,
             writes: Mutex::new(()),
             thread_reloads: std::sync::Mutex::new(Vec::new()),
+            installed_plugin_sync,
             api_key_model_discovery: ApiKeyModelDiscovery::default(),
         })
     }
@@ -481,6 +502,17 @@ impl PluginServices {
         ra_protocol::server::protocol::ConfigWriteResponse,
         crate::config_manager_service::ConfigManagerError,
     > {
+        let _write = self.writes.lock().await;
+        Box::pin(self.batch_write_config_locked(params)).await
+    }
+
+    pub(super) async fn batch_write_config_locked(
+        &self,
+        params: ra_protocol::server::protocol::ConfigBatchWriteParams,
+    ) -> Result<
+        ra_protocol::server::protocol::ConfigWriteResponse,
+        crate::config_manager_service::ConfigManagerError,
+    > {
         let session_defaults_only = !params.edits.is_empty()
             && params.edits.iter().all(|edit| {
                 matches!(
@@ -493,7 +525,6 @@ impl PluginServices {
                 )
             });
         let reload = params.reload_user_config;
-        let _write = self.writes.lock().await;
         let response = Box::pin(self.config_manager.batch_write(params)).await?;
         if !session_defaults_only {
             if reload {
@@ -666,6 +697,7 @@ impl PluginServices {
     /// Explicit startup entry point; ordinary read/list calls need not initiate downloads.
     pub async fn start_background_updates(self: &Arc<Self>) -> io::Result<()> {
         let config = self.config_manager.load_non_project_config().await?;
+        self.start_installed_bundle_sync(None);
         self.plugins.maybe_start_plugin_startup_tasks_for_config(
             &config.plugins_config_input(),
             self.config_manager.config_reloader(None),

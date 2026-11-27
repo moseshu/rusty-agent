@@ -480,6 +480,23 @@ impl MessageProcessor {
     ) {
         if let Some(request) = client_request.plugin_request() {
             let result = match self.plugins.get() {
+                Ok(control)
+                    if matches!(
+                        request,
+                        super::protocol::PluginManagementRequest::PluginList(_)
+                            | super::protocol::PluginManagementRequest::PluginInstalled(_)
+                            | super::protocol::PluginManagementRequest::PluginReconcile(_)
+                    ) =>
+                {
+                    control
+                        .handle_with_config_queue(
+                            request,
+                            super::PluginConfigQueue::new(
+                                self.request_serialization_queues.clone(),
+                            ),
+                        )
+                        .await
+                }
                 Ok(control) => control.handle(request).await,
                 Err(err) => Err(err),
             };
@@ -542,6 +559,7 @@ impl MessageProcessor {
             | ClientRequest::MarketplaceUpgrade { .. }
             | ClientRequest::PluginList { .. }
             | ClientRequest::PluginInstalled { .. }
+            | ClientRequest::PluginReconcile { .. }
             | ClientRequest::PluginRead { .. }
             | ClientRequest::PluginInstall { .. }
             | ClientRequest::PluginUninstall { .. }

@@ -350,7 +350,7 @@ pub fn list_hooks(config: HooksConfig) -> HookListOutcome {
         return HookListOutcome::default();
     }
 
-    let discovered = crate::hooks::engine::discovery::discover_handlers(
+    let discovered = crate::hooks::engine::discovery::discover_for_listing(
         config.config_layer_stack.as_ref(),
         config.plugin_hook_sources,
         config.plugin_hook_load_warnings,

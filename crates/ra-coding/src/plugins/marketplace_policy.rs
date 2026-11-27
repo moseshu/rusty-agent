@@ -471,6 +471,12 @@ fn is_reserved_marketplace_name(marketplace_name: &str) -> bool {
             | OPENAI_BUNDLED_MARKETPLACE_NAME
             | OPENAI_BUNDLED_ALPHA_MARKETPLACE_NAME
             | OPENAI_PRIMARY_RUNTIME_MARKETPLACE_NAME
+            | super::installed_bundle_sync::GLOBAL_MARKETPLACE
+            | super::installed_bundle_sync::WORKSPACE_MARKETPLACE
+            | "created-by-me-remote"
+            | "workspace-shared-with-me"
+            | "workspace-shared-with-me-private"
+            | "workspace-shared-with-me-unlisted"
     )
 }
 

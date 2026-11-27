@@ -652,6 +652,8 @@ mod executor;
 #[path = "product_hooks/fields.rs"]
 mod fields;
 
+#[path = "product_hooks/plugin_reconcile.rs"]
+mod plugin_reconcile;
 #[path = "product_hooks/refresh.rs"]
 mod refresh;
 

@@ -230,6 +230,7 @@ command = "python3 /tmp/pre.py"
                 ra_config::HookStateToml {
                     enabled: Some(false),
                     trusted_hash: Some("sha256:abc123".to_string()),
+                    trusted_content_hash: None,
                 },
             )]),
         }

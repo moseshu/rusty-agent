@@ -34,6 +34,7 @@ use super::ConfiguredHandler;
 use super::ConfiguredHandlerKind;
 use super::HookListEntry;
 use super::HookListEntryHandler;
+use super::PluginBundleTrust;
 use super::dispatcher::hook_event_name_label;
 use crate::hooks::config_rules::hook_states_from_stack;
 use crate::hooks::engine::HookMatcher;
@@ -60,6 +61,9 @@ struct HookHandlerSource<'a> {
     hook_states: &'a HashMap<String, HookStateToml>,
     env: HashMap<String, String>,
     plugin_id: Option<String>,
+    bundle_root: Option<&'a AbsolutePathBuf>,
+    bundle_hash: Option<&'a std::io::Result<String>>,
+    legacy_trust_path: Option<AbsolutePathBuf>,
 }
 
 enum HookRequirement<'a> {
@@ -85,12 +89,14 @@ struct NormalizedHandler {
 }
 
 #[derive(Clone, Copy)]
-struct HookDiscoveryPolicy {
+struct HookDiscoveryPolicy<'a> {
     allow_managed_hooks_only: bool,
     bypass_hook_trust: bool,
+    listing: bool,
+    config_layer_stack: Option<&'a ConfigLayerStack>,
 }
 
-impl HookDiscoveryPolicy {
+impl HookDiscoveryPolicy<'_> {
     fn allows(self, source: &HookHandlerSource<'_>) -> bool {
         !self.allow_managed_hooks_only || source.is_managed
     }
@@ -102,6 +108,41 @@ pub fn discover_handlers(
     plugin_hook_sources: Vec<PluginHookSource>,
     plugin_hook_load_warnings: Vec<String>,
     bypass_hook_trust: bool,
+) -> DiscoveryResult {
+    discover(
+        config_layer_stack,
+        plugin_hook_sources,
+        plugin_hook_load_warnings,
+        bypass_hook_trust,
+        false,
+    )
+}
+
+pub(crate) fn discover_for_listing(
+    config_layer_stack: Option<&ConfigLayerStack>,
+    plugin_hook_sources: Vec<PluginHookSource>,
+    plugin_hook_load_warnings: Vec<String>,
+    bypass_hook_trust: bool,
+) -> DiscoveryResult {
+    discover(
+        config_layer_stack,
+        plugin_hook_sources,
+        plugin_hook_load_warnings,
+        bypass_hook_trust,
+        true,
+    )
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "Keep the ordered configuration-layer discovery together."
+)]
+fn discover(
+    config_layer_stack: Option<&ConfigLayerStack>,
+    plugin_hook_sources: Vec<PluginHookSource>,
+    plugin_hook_load_warnings: Vec<String>,
+    bypass_hook_trust: bool,
+    listing: bool,
 ) -> DiscoveryResult {
     let mut handlers = Vec::new();
     let mut hook_entries = Vec::new();
@@ -119,6 +160,8 @@ pub fn discover_handlers(
                 .is_some_and(|requirement| requirement.value)
         }),
         bypass_hook_trust,
+        listing,
+        config_layer_stack,
     };
 
     if let Some(config_layer_stack) = config_layer_stack {
@@ -145,6 +188,9 @@ pub fn discover_handlers(
                 hook_states: &hook_states,
                 env: HashMap::new(),
                 plugin_id: None,
+                bundle_root: None,
+                bundle_hash: None,
+                legacy_trust_path: None,
             };
             if !policy.allows(&policy_source) {
                 continue;
@@ -185,6 +231,9 @@ pub fn discover_handlers(
                         hook_states: &hook_states,
                         env: HashMap::new(),
                         plugin_id: None,
+                        bundle_root: None,
+                        bundle_hash: None,
+                        legacy_trust_path: None,
                     },
                     hook_events,
                     policy,
@@ -218,7 +267,7 @@ fn append_managed_requirement_handlers(
     display_order: &mut i64,
     config_layer_stack: &ConfigLayerStack,
     hook_states: &HashMap<String, HookStateToml>,
-    policy: HookDiscoveryPolicy,
+    policy: HookDiscoveryPolicy<'_>,
 ) -> Vec<String> {
     let Some(managed_hooks) = config_layer_stack.requirements().managed_hooks.as_ref() else {
         return Vec::new();
@@ -240,6 +289,9 @@ fn append_managed_requirement_handlers(
             hook_states,
             env: HashMap::new(),
             plugin_id: None,
+            bundle_root: None,
+            bundle_hash: None,
+            legacy_trust_path: None,
         },
         managed_hooks.get().hooks.clone(),
         policy,
@@ -254,8 +306,9 @@ fn append_plugin_hook_sources(
     display_order: &mut i64,
     plugin_hook_sources: Vec<PluginHookSource>,
     hook_states: &HashMap<String, HookStateToml>,
-    policy: HookDiscoveryPolicy,
+    policy: HookDiscoveryPolicy<'_>,
 ) {
+    let mut bundle_hashes = HashMap::new();
     for source in plugin_hook_sources {
         let PluginHookSource {
             plugin_root,
@@ -274,7 +327,15 @@ fn append_plugin_hook_sources(
         env.insert("PLUGIN_DATA".to_string(), plugin_data_root_value.clone());
         // For OOTB compat with existing plugins that use this env var.
         env.insert("CLAUDE_PLUGIN_DATA".to_string(), plugin_data_root_value);
+        let bundle_hash = policy.listing.then(|| {
+            bundle_hashes.entry(plugin_root.clone()).or_insert_with(|| {
+                super::plugin_fingerprint::plugin_content_hash(&plugin_root, &|| false)
+            })
+        });
         let plugin_id = plugin_id.as_key();
+        let legacy_trust_path = policy
+            .config_layer_stack
+            .and_then(|stack| super::plugin_trust::legacy_trust_path(stack, &plugin_id));
         append_hook_events(
             handlers,
             hook_entries,
@@ -293,6 +354,9 @@ fn append_plugin_hook_sources(
                 hook_states,
                 env,
                 plugin_id: Some(plugin_id),
+                bundle_root: Some(&plugin_root),
+                bundle_hash: bundle_hash.as_deref(),
+                legacy_trust_path,
             },
             hooks,
             policy,
@@ -464,7 +528,7 @@ fn append_hook_events(
     display_order: &mut i64,
     mut source: HookHandlerSource<'_>,
     hook_events: HookEventsToml,
-    policy: HookDiscoveryPolicy,
+    policy: HookDiscoveryPolicy<'_>,
 ) {
     if !policy.allows(&source) {
         return;
@@ -686,7 +750,6 @@ fn append_matcher_groups(
                 *display_order += 1;
                 continue;
             }
-            let current_hash = hook_hash(event_name, matcher, &group, &config);
             let key =
                 crate::hooks::hook_key(&source.key_source, event_name, group_index, handler_index);
             let state = source.hook_states.get(&key);
@@ -699,10 +762,60 @@ fn append_matcher_groups(
                     /*app_connector_id*/ None,
                 )
             });
+            let bundle_hash = match source.bundle_hash {
+                Some(Ok(hash)) => Some(hash.as_str()),
+                Some(Err(error)) if !builtin && !source.bypass_hook_trust => {
+                    source.record_load_failure(
+                        format!("skipping plugin hook in {}: failed to fingerprint plugin contents: {error}", source.path.display()),
+                        warnings,
+                    );
+                    continue;
+                }
+                Some(Err(_)) | None => None,
+            };
+            let declaration_hash = hook_hash(event_name, matcher, &group, &config);
+            let current_hash = bundle_hash.map_or_else(
+                || declaration_hash.clone(),
+                |hash| format!("{declaration_hash}/{hash}"),
+            );
             let enabled = hook_enabled(source.is_managed, builtin, state);
             let trusted_hash = hook_trusted_hash(source.is_managed, state);
-            let trust_status =
-                hook_trust_status(source.is_managed, builtin, &current_hash, trusted_hash);
+            let plugin_bundle_trust = if !builtin
+                && (!source.bypass_hook_trust || source.bundle_hash.is_some())
+                && let Some(root) = source.bundle_root
+                && let Some(trusted_hash) = trusted_hash
+            {
+                Some(PluginBundleTrust {
+                    root: root.clone(),
+                    declaration_hash: declaration_hash.clone(),
+                    trusted_hash: trusted_hash.to_owned(),
+                    trusted_content_hash: state
+                        .and_then(|state| state.trusted_content_hash.clone()),
+                    legacy_path: source.legacy_trust_path.clone(),
+                })
+            } else {
+                None
+            };
+            let trust_status = if let Some(hash) = bundle_hash
+                && let Some(trust) = &plugin_bundle_trust
+            {
+                match trust.matches_hash(hash) {
+                    Ok(true) => HookTrustStatus::Trusted,
+                    Ok(false) => HookTrustStatus::Modified,
+                    Err(error) => {
+                        source.record_load_failure(
+                            format!(
+                                "skipping plugin hook in {}: failed to migrate hook trust: {error}",
+                                source.path.display()
+                            ),
+                            warnings,
+                        );
+                        continue;
+                    }
+                }
+            } else {
+                hook_trust_status(source.is_managed, builtin, &declaration_hash, trusted_hash)
+            };
             let handler = match &kind {
                 ConfiguredHandlerKind::Command {
                     command, r#async, ..
@@ -741,9 +854,11 @@ fn append_matcher_groups(
                     || matches!(
                         trust_status,
                         HookTrustStatus::Managed | HookTrustStatus::Trusted
-                    ))
+                    )
+                    || (source.bundle_hash.is_none() && plugin_bundle_trust.is_some()))
             {
                 handlers.push(ConfiguredHandler {
+                    plugin_bundle_trust,
                     builtin,
                     event_name,
                     matcher: compiled_matcher.clone(),

@@ -153,6 +153,47 @@ pub struct PluginInstalledResponse {
     pub marketplace_load_errors: Vec<MarketplaceLoadErrorInfo>,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginReconcileParams {
+    /// Optional client-provided reason recorded with the reconciliation attempt.
+    pub reason: Option<String>,
+}
+
+/// Bundle and installed-state changes observed by this pass.
+/// The response describes the pass rather than runtime readiness or cumulative changes.
+/// Metadata-only changes are omitted.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginReconcileResponse {
+    /// Bundle changes, enablement changes, and removals compared with the previous cached
+    /// snapshot, including cached reinstalls. Removals are reported even if cache cleanup fails.
+    pub changed_plugins: Vec<PluginReconcileChangedPlugin>,
+    /// Catalog plugin IDs whose bundle or identity update failed.
+    pub failed_remote_plugin_ids: Vec<String>,
+    /// Failures to materialize the requested bundle. A previous version may still be available.
+    pub failed_materialization_remote_plugin_ids: Vec<String>,
+}
+
+/// Runtime categories affected by a change, based on declarations before policy filtering.
+/// Bundle updates union old and new declarations. Enablement changes and cached reinstalls
+/// use the cached bundle. Removals retain the old bundle's flags.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "Match the four independent Codex wire capabilities."
+)]
+pub struct PluginReconcileChangedPlugin {
+    /// Local plugin ID (`name@marketplace`), matching `PluginSummary.id`.
+    pub id: String,
+    pub has_mcps: bool,
+    pub has_apps: bool,
+    pub has_hooks: bool,
+    /// Whether either bundle declares skill roots, independent of its enabled skill inventory.
+    pub has_skills: bool,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MarketplaceLoadErrorInfo {

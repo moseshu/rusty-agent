@@ -135,6 +135,9 @@ pub use self::plugin_management::{
     SkillToolDependency, SkillsChangedNotification, SkillsExtraRootsSetParams,
     SkillsExtraRootsSetResponse, SkillsListEntry, SkillsListParams, SkillsListResponse,
 };
+pub use self::plugin_management::{
+    PluginReconcileChangedPlugin, PluginReconcileParams, PluginReconcileResponse,
+};
 pub use self::plugins::{PluginAuthPolicy, PluginInstallPolicy, Product};
 pub use self::streaming::*;
 pub use self::thread::{ThreadCompactStartParams, ThreadCompactStartResponse};
@@ -302,6 +305,15 @@ pub enum ClientRequest {
         request_id: RequestId,
         /// Source-compatible operation arguments.
         params: PluginInstalledParams,
+    },
+    /// Reconciles installed plugin bundles.
+    #[serde(rename = "plugin/reconcile")]
+    PluginReconcile {
+        /// Request identity.
+        #[serde(rename = "id")]
+        request_id: RequestId,
+        /// Source-compatible operation arguments.
+        params: PluginReconcileParams,
     },
     /// Handles the selected product's `plugin/read` operation.
     #[serde(rename = "plugin/read")]
@@ -713,6 +725,7 @@ impl ClientRequest {
             | Self::MarketplaceUpgrade { request_id, .. }
             | Self::PluginList { request_id, .. }
             | Self::PluginInstalled { request_id, .. }
+            | Self::PluginReconcile { request_id, .. }
             | Self::PluginRead { request_id, .. }
             | Self::PluginInstall { request_id, .. }
             | Self::PluginUninstall { request_id, .. }
@@ -771,6 +784,7 @@ impl ClientRequest {
             Self::MarketplaceUpgrade { .. } => "marketplace/upgrade",
             Self::PluginList { .. } => "plugin/list",
             Self::PluginInstalled { .. } => "plugin/installed",
+            Self::PluginReconcile { .. } => "plugin/reconcile",
             Self::PluginRead { .. } => "plugin/read",
             Self::PluginInstall { .. } => "plugin/install",
             Self::PluginUninstall { .. } => "plugin/uninstall",
@@ -837,6 +851,7 @@ impl ClientRequest {
             | Self::MarketplaceUpgrade { .. }
             | Self::PluginList { .. }
             | Self::PluginInstalled { .. }
+            | Self::PluginReconcile { .. }
             | Self::PluginRead { .. }
             | Self::PluginInstall { .. }
             | Self::PluginUninstall { .. }
@@ -927,7 +942,7 @@ impl ClientRequest {
                 return Some(ClientRequestSerializationScope::Global("config"));
             }
             // Codex runs catalog reads unserialized.
-            Self::PluginList { .. } | Self::PluginInstalled { .. } | Self::PluginRead { .. } => {
+            Self::PluginList { .. } | Self::PluginInstalled { .. } | Self::PluginReconcile { .. } | Self::PluginRead { .. } => {
                 return None;
             }
             Self::McpServerStatusList { .. }
@@ -1325,6 +1340,9 @@ impl ClientRequest {
             Self::PluginInstalled { params, .. } => {
                 Some(PluginManagementRequest::PluginInstalled(params.clone()))
             }
+            Self::PluginReconcile { params, .. } => {
+                Some(PluginManagementRequest::PluginReconcile(params.clone()))
+            }
             Self::PluginRead { params, .. } => {
                 Some(PluginManagementRequest::PluginRead(params.clone()))
             }
@@ -1380,6 +1398,8 @@ pub enum PluginManagementRequest {
     PluginList(PluginListParams),
     /// `plugin/installed`.
     PluginInstalled(PluginInstalledParams),
+    /// `plugin/reconcile`.
+    PluginReconcile(PluginReconcileParams),
     /// `plugin/read`.
     PluginRead(PluginReadParams),
     /// `plugin/install`.

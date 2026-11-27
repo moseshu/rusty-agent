@@ -3,12 +3,14 @@
     missing_docs,
     reason = "Preserve source plugin management public records and operations."
 )]
+use super::installed_bundle_sync::WORKSPACE_MARKETPLACE;
 use super::installed_marketplaces::installed_marketplace_roots_from_layer_stack;
 use super::loader::{
-    PluginHookLoadOutcome, TargetCuratedMarketplace, configured_curated_plugin_ids_from_codex_home,
-    curated_plugin_cache_version, load_plugin_apps_from_manifest, load_plugin_hooks,
-    load_plugin_hooks_from_layer_stack, load_plugin_mcp_servers_from_manifest_with_format,
-    load_plugin_skill_inventory, load_plugins_from_layer_stack, log_plugin_load_errors,
+    PRODUCT_TARGET_CURATED_MARKETPLACE, PluginHookLoadOutcome,
+    configured_curated_plugin_ids_from_codex_home, curated_plugin_cache_version,
+    load_configured_plugin_hooks, load_plugin_apps_from_manifest, load_plugin_hooks,
+    load_plugin_mcp_servers_from_manifest_with_format, load_plugin_skill_inventory,
+    load_plugins_from_layer_stack, log_plugin_load_errors,
     plugin_is_eligible_for_target_marketplace, refresh_curated_plugin_cache,
     refresh_non_curated_plugin_cache_detailed,
     refresh_non_curated_plugin_cache_force_reinstall_detailed,
@@ -54,7 +56,7 @@ use ra_paths::{AbsolutePathBuf, PathUri};
 use std::time::{Duration, Instant};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Arc, Mutex, OnceLock, RwLock,
         atomic::{AtomicBool, Ordering},
@@ -282,6 +284,7 @@ pub struct PluginsManager {
     non_curated_cache_refresh_lock: Semaphore,
     non_curated_cache_refresh_state: RwLock<NonCuratedCacheRefreshState>,
     non_curated_cache_refresh_completion: watch::Sender<NonCuratedCacheRefreshCompletion>,
+    installed_bundle_enablement: RwLock<Option<HashMap<String, bool>>>,
     loaded_plugins_cache: Mutex<LoadedPluginsCache>,
     featured_plugin_ids_cache: RwLock<Option<CachedFeaturedPluginIds>>,
     loaded_plugins_load_semaphore: Semaphore,
@@ -374,12 +377,9 @@ struct PluginLoadCacheKey {
 }
 
 impl PluginLoadCacheKey {
-    fn from_config(config: &PluginsConfigInput, codex_home: &Path) -> Self {
+    fn from_config(config: &PluginsConfigInput, manager: &PluginsManager) -> Self {
         Self {
-            configured_plugins: configured_plugins_from_stack(
-                &config.config_layer_stack,
-                codex_home,
-            ),
+            configured_plugins: manager.configured_plugins(&config.config_layer_stack),
             plugin_policy: config.plugins.clone(),
             skill_config_rules: skill_config_rules_from_stack(&config.config_layer_stack),
         }
@@ -418,6 +418,7 @@ impl PluginsManager {
                 NonCuratedCacheRefreshCompletion::default(),
             )
             .0,
+            installed_bundle_enablement: RwLock::default(),
             loaded_plugins_cache: Mutex::new(LoadedPluginsCache::default()),
             featured_plugin_ids_cache: RwLock::new(None),
             loaded_plugins_load_semaphore: Semaphore::new(/*permits*/ 1),
@@ -528,18 +529,17 @@ impl PluginsManager {
         if !config.plugins_enabled {
             return None;
         }
-        let key = PluginLoadCacheKey::from_config(config, self.codex_home.as_path());
+        let key = PluginLoadCacheKey::from_config(config, self);
         LoadedPluginsCache::get(&self.loaded_plugins_cache, &key, &self.store)
             .map(|cached| cached.plugin_skill_snapshots.clone())
     }
 
     #[allow(clippy::unused_self, reason = "Retain the source method shape.")]
     fn resolve_loaded_plugins(&self, mut plugins: Vec<LoadedPlugin>) -> PluginLoadOutcome {
-        let target_curated_marketplace = TargetCuratedMarketplace::OpenAiApi;
         plugins.retain(|plugin| {
             plugin_is_eligible_for_target_marketplace(
                 &plugin.config_name,
-                target_curated_marketplace,
+                PRODUCT_TARGET_CURATED_MARKETPLACE,
             )
         });
         PluginLoadOutcome::from_plugins(plugins)
@@ -566,12 +566,11 @@ impl PluginsManager {
         if !config.plugins_enabled {
             return PluginHookLoadOutcome::default();
         }
-        let target_curated_marketplace = TargetCuratedMarketplace::OpenAiApi;
-        load_plugin_hooks_from_layer_stack(
-            config_layer_stack,
+        load_configured_plugin_hooks(
+            self.configured_plugins(config_layer_stack),
             &config.plugins,
             &self.store,
-            target_curated_marketplace,
+            PRODUCT_TARGET_CURATED_MARKETPLACE,
         )
         .await
     }
@@ -1597,8 +1596,7 @@ impl PluginsManager {
     }
 
     fn configured_plugin_states(&self, config: &PluginsConfigInput) -> ConfiguredPluginStates {
-        let configured_plugins =
-            configured_plugins_from_stack(&config.config_layer_stack, self.codex_home.as_path());
+        let configured_plugins = self.configured_plugins(&config.config_layer_stack);
         let installed = configured_plugins
             .keys()
             .filter(|plugin_key| {
@@ -1691,11 +1689,50 @@ impl PluginsManager {
         let resolved = self.resolve_installable_plugin(stack, &request)?;
         self.install_resolved_plugin(resolved).await
     }
+    fn configured_plugins(&self, stack: &ConfigLayerStack) -> HashMap<String, PluginConfig> {
+        let mut plugins = configured_plugins_from_stack(stack, &self.codex_home);
+        plugins.retain(|id, _| {
+            plugin_is_eligible_for_target_marketplace(id, PRODUCT_TARGET_CURATED_MARKETPLACE)
+        });
+        let installed = self
+            .installed_bundle_enablement
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(installed) = installed.as_ref() else {
+            return plugins;
+        };
+        plugins.retain(|id, _| {
+            id.rsplit_once('@')
+                .is_none_or(|(_, marketplace)| marketplace != WORKSPACE_MARKETPLACE)
+                || installed.contains_key(id)
+        });
+        for (id, enabled) in installed {
+            if plugin_is_eligible_for_target_marketplace(id, PRODUCT_TARGET_CURATED_MARKETPLACE) {
+                plugins
+                    .entry(id.clone())
+                    .or_insert_with(|| PluginConfig {
+                        enabled: None,
+                        mcp_servers: HashMap::new(),
+                    })
+                    .enabled = Some(*enabled);
+            }
+        }
+        plugins
+    }
+
+    pub(super) fn publish_installed_bundles(&self, enablement: HashMap<String, bool>) {
+        *self
+            .installed_bundle_enablement
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(enablement);
+        self.clear_loaded_plugins_cache();
+    }
+
     pub async fn plugins_for_config(&self, config: &PluginsConfigInput) -> PluginLoadOutcome {
         if !config.plugins_enabled {
             return PluginLoadOutcome::default();
         }
-        let key = PluginLoadCacheKey::from_config(config, self.codex_home.as_path());
+        let key = PluginLoadCacheKey::from_config(config, self);
         if let Some(plugins) = self.cached_loaded_plugins(&key) {
             return self.resolve_loaded_plugins(plugins);
         }
@@ -1709,6 +1746,7 @@ impl PluginsManager {
         let generation = self.loaded_plugins_cache_generation();
         let snapshots = new_plugin_skill_snapshots();
         let plugins = load_plugins_from_layer_stack(
+            key.configured_plugins.clone(),
             &config.config_layer_stack,
             &config.plugins,
             &self.store,
@@ -1857,6 +1895,17 @@ impl PluginUninstallError {
 /// Source cache-time boundary exposed only to integration tests.
 #[cfg(feature = "test-api")]
 pub mod test_api {
+    /// Observes the marketplace installed and enabled projections of one plugin.
+    #[must_use]
+    pub fn configured_plugin_state(
+        manager: &super::PluginsManager,
+        config: &super::PluginsConfigInput,
+        id: &str,
+    ) -> (bool, bool) {
+        let states = manager.configured_plugin_states(config);
+        (states.installed.contains(id), states.enabled.contains(id))
+    }
+
     /// Makes the existing entry expire without changing production TTL or fetch behavior.
     pub fn expire_featured_plugin_ids_cache(manager: &super::PluginsManager) {
         if let Some(entry) = manager

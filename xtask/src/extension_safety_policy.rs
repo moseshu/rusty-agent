@@ -819,6 +819,20 @@ const PUBLIC_FIELDS_ALLOWED: &[(&str, &str)] = &[
         "crates/ra-protocol/src/server/protocol/plugin_management.rs",
         "PluginUninstallParams",
     ),
+    // Codex @ e58bf8f5: app-server-protocol/src/protocol/v2/plugin.rs reconciliation records.
+    // Keep the source Rust fields and camelCase wire members for the shared app-server contract.
+    (
+        "crates/ra-protocol/src/server/protocol/plugin_management.rs",
+        "PluginReconcileParams",
+    ),
+    (
+        "crates/ra-protocol/src/server/protocol/plugin_management.rs",
+        "PluginReconcileResponse",
+    ),
+    (
+        "crates/ra-protocol/src/server/protocol/plugin_management.rs",
+        "PluginReconcileChangedPlugin",
+    ),
     // Codex @ 815ef9bb: protocol/src/protocol.rs hook lifecycle records.
     // Keep the core snake_case representation, not app-server v2's camelCase projection.
     // HookTrustStatus keeps its existing non_exhaustive adaptation.

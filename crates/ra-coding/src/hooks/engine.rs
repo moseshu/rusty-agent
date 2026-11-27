@@ -11,6 +11,10 @@
 pub mod command_runner;
 #[path = "engine/discovery.rs"]
 pub mod discovery;
+mod plugin_fingerprint;
+mod plugin_trust;
+pub use plugin_trust::PluginBundleTrust;
+
 #[path = "engine/dispatcher.rs"]
 pub mod dispatcher;
 pub(crate) use crate::hooks::matcher;
@@ -85,6 +89,8 @@ pub struct ConfiguredHandler {
     pub source: HookSource,
     pub display_order: i64,
     pub kind: ConfiguredHandlerKind,
+    /// Installed bundle approval checked before plugin hook execution.
+    pub plugin_bundle_trust: Option<PluginBundleTrust>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -352,6 +358,7 @@ impl ClaudeHooksEngine {
                     continue;
                 }
                 handlers.push(ConfiguredHandler {
+                    plugin_bundle_trust: None,
                     builtin: true,
                     event_name,
                     matcher: None,

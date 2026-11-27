@@ -78,6 +78,7 @@ fn managed_and_builtin_authority_preserve_original_precedence() {
     let disabled = HookStateToml {
         enabled: Some(false),
         trusted_hash: Some("old".into()),
+        trusted_content_hash: None,
     };
     assert_eq!(
         hook_trust_status(false, false, "current", None),

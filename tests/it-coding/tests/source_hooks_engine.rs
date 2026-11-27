@@ -96,6 +96,7 @@ fn permission_request_timeout_only_counts_synchronous_handlers() {
     );
     let command = "echo synchronous permission hook";
     let synchronous_handler = ConfiguredHandler {
+        plugin_bundle_trust: None,
         builtin: false,
         event_name: HookEventName::PermissionRequest,
         matcher: None,
@@ -112,6 +113,7 @@ fn permission_request_timeout_only_counts_synchronous_handlers() {
         },
     };
     let asynchronous_handler = ConfiguredHandler {
+        plugin_bundle_trust: None,
         timeout_sec: 600,
         kind: ConfiguredHandlerKind::Command {
             command: command.to_string(),
@@ -2070,7 +2072,7 @@ print(json.dumps({
         mcp_executor(),
     );
 
-    let preview = engine.preview_pre_tool_use(&PreToolUseRequest {
+    let request = PreToolUseRequest {
         session_id: ThreadId::generate(),
         turn_id: "turn-1".to_string(),
         subagent: None,
@@ -2082,7 +2084,8 @@ print(json.dumps({
         matcher_aliases: Vec::new(),
         tool_use_id: "tool-1".to_string(),
         tool_input: serde_json::json!({ "command": "echo hello" }),
-    });
+    };
+    let preview = engine.preview_pre_tool_use(&request);
     assert_eq!(preview.len(), 1);
     assert_eq!(preview[0].source, HookSource::Plugin);
     assert_eq!(preview[0].source_path, source_path);
@@ -2091,7 +2094,7 @@ print(json.dumps({
         feature_enabled: true,
         bypass_hook_trust: false,
         config_layer_stack: None,
-        plugin_hook_sources,
+        plugin_hook_sources: plugin_hook_sources.clone(),
         plugin_hook_load_warnings: Vec::new(),
         shell_program: None,
         shell_args: Vec::new(),
@@ -2101,21 +2104,7 @@ print(json.dumps({
         Some("demo-plugin@test-marketplace")
     );
 
-    let outcome = engine
-        .run_pre_tool_use(PreToolUseRequest {
-            session_id: ThreadId::generate(),
-            turn_id: "turn-1".to_string(),
-            subagent: None,
-            cwd: cwd(),
-            transcript_path: None,
-            model: "gpt-test".to_string(),
-            permission_mode: "default".to_string(),
-            tool_name: "Bash".to_string(),
-            matcher_aliases: Vec::new(),
-            tool_use_id: "tool-1".to_string(),
-            tool_input: serde_json::json!({ "command": "echo hello" }),
-        })
-        .await;
+    let outcome = engine.run_pre_tool_use(request.clone()).await;
 
     assert_eq!(outcome.hook_events.len(), 1);
     assert_eq!(outcome.hook_events[0].run.source, HookSource::Plugin);
@@ -2140,6 +2129,139 @@ print(json.dumps({
             "claude": plugin_root.display().to_string(),
         })
     );
+
+    // The first execution pins legacy approval. A new file body requires fresh approval.
+    let baseline = fs::read_dir(temp.path().join(".hook-trust"))
+        .expect("legacy trust directory")
+        .next()
+        .expect("one legacy baseline")
+        .expect("legacy baseline entry");
+    let contents = fs::read_to_string(baseline.path()).expect("legacy fingerprint");
+    assert!(contents.starts_with("sha256:"));
+    fs::write(
+        script_path.as_path(),
+        "raise RuntimeError('changed script')\n",
+    )
+    .expect("modify the script without changing its declaration");
+
+    let listed = ra_coding::hooks::list_hooks(ra_coding::hooks::HooksConfig {
+        feature_enabled: true,
+        config_layer_stack: Some(config_layer_stack),
+        plugin_hook_sources,
+        ..Default::default()
+    });
+    assert_eq!(listed.hooks[0].trust_status, HookTrustStatus::Modified);
+    assert!(listed.hooks[0].current_hash.contains("/sha256:"));
+
+    let outcome = engine.run_pre_tool_use(request).await;
+    let hook = &outcome.hook_events[0].run;
+    assert_eq!(hook.status, HookRunStatus::Failed);
+    assert!(
+        hook.entries
+            .iter()
+            .any(|entry| entry.text.contains("plugin contents changed"))
+    );
+    assert_eq!(fs::read_to_string(baseline.path()).unwrap(), contents);
+}
+
+#[test]
+fn command_and_mcp_hook_trust_share_the_handler_timeout() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let temp = tempdir().unwrap();
+        let plugin_root = AbsolutePathBuf::try_from(temp.path().join("plugin")).unwrap();
+        fs::create_dir(&plugin_root).unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let command_output = temp.path().join("command-ran");
+        let plugin_hook_sources = vec![PluginHookSource {
+            plugin_id: PluginId::parse("example@local").unwrap(),
+            plugin_root: plugin_root.clone(),
+            plugin_data_root: plugin_root.clone(),
+            source_path: plugin_root.join("hooks.json"),
+            source_relative_path: "hooks.json".into(),
+            hooks: serde_json::from_value(serde_json::json!({
+                "PreToolUse": [{"hooks": [
+                    {"type": "command", "command": format!(r#"python3 -c "import time; time.sleep(1.5); open(r'{}', 'w').close()""#, command_output.display()), "timeout": 2},
+                    {"type": "mcp_tool", "server": "example", "tool": "run", "timeout": 2}
+                ]}]
+            })).unwrap(),
+        }];
+        let config = trusted_plugin_hook_stack(
+            AbsolutePathBuf::try_from(temp.path().join("config.toml")).unwrap(),
+            &plugin_hook_sources,
+        );
+        let engine = ClaudeHooksEngine::new(
+            true, false, Some(&config), plugin_hook_sources, Vec::new(),
+            command_runtime(CommandShell { program: String::new(), args: Vec::new() }),
+            Arc::new(StaticMcpExecutor {
+                calls: Arc::clone(&calls),
+                output: String::new(),
+                outputs_by_tool: HashMap::new(),
+            }),
+        );
+        // Occupy the only blocking worker so the bundle scan cannot finish before either deadline.
+        let (started, occupied) = tokio::sync::oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let worker = tokio::task::spawn_blocking(move || {
+            let _ = started.send(());
+            let _ = blocked.recv();
+        });
+        occupied.await.unwrap();
+        let request = PreToolUseRequest {
+            session_id: ThreadId::generate(),
+            turn_id: "turn-1".into(),
+            subagent: None,
+            cwd: cwd(),
+            transcript_path: None,
+            model: "gpt-test".into(),
+            permission_mode: "default".into(),
+            tool_name: "Bash".into(),
+            matcher_aliases: Vec::new(),
+            tool_use_id: "tool-1".into(),
+            tool_input: serde_json::json!({}),
+        };
+        let outcome = tokio::time::timeout(Duration::from_secs(5), engine.run_pre_tool_use(request.clone())).await;
+        release.send(()).unwrap();
+        worker.await.unwrap();
+        let outcome = outcome.expect("both hook verification timeouts must finish");
+        assert_eq!(outcome.hook_events.len(), 2);
+        for (event, error) in outcome.hook_events.iter().zip([
+            "hook timed out after 2s",
+            "hook trust verification timed out",
+        ]) {
+            assert_eq!(event.run.status, HookRunStatus::Failed);
+            assert!(event.run.entries.iter().any(|entry| entry.text.contains(error)), "{event:?}");
+        }
+        assert!(!command_output.exists());
+        assert!(calls.lock().unwrap().is_empty());
+
+        let (started, occupied) = tokio::sync::oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let worker = tokio::task::spawn_blocking(move || {
+            let _ = started.send(());
+            let _ = blocked.recv();
+        });
+        occupied.await.unwrap();
+        let (outcome, ()) = tokio::join!(
+            engine.run_pre_tool_use(request),
+            async {
+                tokio::time::sleep(Duration::from_millis(900)).await;
+                release.send(()).unwrap();
+            },
+        );
+        worker.await.unwrap();
+        assert_eq!(outcome.hook_events[0].run.status, HookRunStatus::Failed);
+        assert!(outcome.hook_events[0].run.entries.iter().any(|entry| entry.text.contains("hook timed out after 2s")));
+        assert!(!command_output.exists(), "the process only received the unused budget");
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].timeout < Duration::from_millis(1400), "{:?}", calls[0].timeout);
+
+    });
 }
 
 #[test]
@@ -2321,6 +2443,7 @@ fn executor_stop_hook_fixture() -> (
     assert_eq!(
         engine.handlers.as_slice(),
         &[ConfiguredHandler {
+            plugin_bundle_trust: None,
             builtin: true,
             event_name: HookEventName::Stop,
             matcher: None,
@@ -2410,6 +2533,7 @@ async fn executor_stop_hooks_run_unless_regular_hooks_block_without_stopping() {
     );
 
     Arc::make_mut(&mut engine.handlers).push(ConfiguredHandler {
+        plugin_bundle_trust: None,
         builtin: false,
         event_name: HookEventName::Stop,
         matcher: None,
@@ -2445,6 +2569,7 @@ async fn executor_stop_hooks_run_unless_regular_hooks_block_without_stopping() {
     );
 
     Arc::make_mut(&mut engine.handlers).push(ConfiguredHandler {
+        plugin_bundle_trust: None,
         builtin: false,
         event_name: HookEventName::Stop,
         matcher: None,

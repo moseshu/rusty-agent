@@ -224,6 +224,10 @@ impl CommandHookRuntime {
     )
 )]
 #[allow(clippy::implicit_hasher, reason = "Retain the source signature.")]
+#[allow(
+    clippy::too_many_lines,
+    reason = "Keep hook trust, process ownership, and timeout handling together."
+)]
 pub async fn run_command(
     runtime: &CommandHookRuntime,
     handler: &ConfiguredHandler,
@@ -235,6 +239,28 @@ pub async fn run_command(
     let started_at = chrono::Utc::now().timestamp();
     let started = Instant::now();
 
+    let timeout_started = tokio::time::Instant::now();
+    let timeout_duration = Duration::from_secs(handler.timeout_sec);
+    if let Some(trust) = &handler.plugin_bundle_trust {
+        let error = match timeout(timeout_duration, trust.verify()).await {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => Some(error.to_string()),
+            Err(_) => Some(format!("hook timed out after {}s", handler.timeout_sec)),
+        };
+        if let Some(error) = error {
+            return finish_command_run(
+                started_at,
+                started,
+                CommandRunCompletion {
+                    exit_code: None,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    error: Some(error),
+                    outcome: "trust_error",
+                },
+            );
+        }
+    }
     let mut command = build_command(&runtime.shell, command_line, &runtime.environment, env);
     command.current_dir(cwd);
 
@@ -286,10 +312,14 @@ pub async fn run_command(
             .map_err(|err| ("wait_error", err.to_string()))
     };
 
-    let timeout_duration = Duration::from_secs(handler.timeout_sec);
     // Drain output while sending input so neither pipe can block the other, and
     // include stdin writes in the deadline even when the hook never reads them.
-    match timeout(timeout_duration, try_join(write_stdin, wait_with_output)).await {
+    match timeout(
+        timeout_duration.saturating_sub(timeout_started.elapsed()),
+        try_join(write_stdin, wait_with_output),
+    )
+    .await
+    {
         Ok(Ok(((), output))) => {
             // Successfully completed hooks may intentionally leave detached helpers running.
             #[cfg(windows)]

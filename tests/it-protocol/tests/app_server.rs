@@ -512,7 +512,8 @@ async fn unknown_methods_and_unfit_parameters_are_invalid_requests() {
     let unknown = "Invalid request: unknown variant `account/read`, expected one of \
                    `skills/list`, `skills/extraRoots/set`, `hooks/list`, `marketplace/add`, \
                    `marketplace/remove`, `marketplace/upgrade`, `plugin/list`, \
-                   `plugin/installed`, `plugin/read`, `plugin/install`, `plugin/uninstall`, \
+                   `plugin/installed`, `plugin/reconcile`, `plugin/read`, `plugin/install`, \
+                   `plugin/uninstall`, \
                    `skills/config/write`, `config/read`, `config/value/write`, \
                    `config/batchWrite`, `configRequirements/read`, \
                    `experimentalFeature/list`, `experimentalFeature/enablement/set`, \

@@ -2323,6 +2323,38 @@ here; since spawned agents got rollouts of their own (see "Spawned agents are th
 under Unreleased), it reports the agent's own rollout, as Codex does, except in an ephemeral thread.
 Its `transcript_path` is the parent thread's transcript, as in Codex.
 
+### Installed plugin bundle synchronization
+
+Hosts can attach an authoritative catalog with `PluginServices::with_installed_plugin_source`.
+The host supplies installed metadata and bounded bundle downloads. Bundles use a constructor
+and declare sharing with `InstalledPluginDiscoverability`. Workspace and Global use
+`workspace-directory` and `openai-curated-remote` cache roots. `plugin/list` and `plugin/installed` start background
+synchronization. `plugin/reconcile` runs the same operation and reports the categories affected
+by installations, version changes, enablement changes, and removals. Reconcile returns an empty
+report when the source is absent or plugins are disabled. The product uses the API-key target
+and filters out Global catalog rows before validating the Workspace snapshot. Codex skips this
+synchronization with API-key authentication and leaves existing Global caches alone. This product
+synchronizes Workspace bundles from the host and removes cached Global bundles after a valid
+snapshot because its runtime never loads them. Reconcile reports the removed bundle's capabilities
+on the pass that removes it. An empty marketplace selection on `plugin/list` does not start a sync.
+
+Freshly materialized, listed Workspace plugins can have their discovered hooks trusted by the
+product config writer. Synchronization releases its bundle gate before queuing the write on
+the app server's exclusive config queue. Direct service calls retain their config mutex.
+Background synchronization publishes the source refresh before queuing hook trust, so loaded
+threads can pick up skills and MCP while the config queue is busy. Explicit `plugin/reconcile`
+waits for the trust attempt before responding. The write preserves existing hook enablement
+and reloads loaded threads.
+Unchanged bundles and enablement transitions never retry a failed automatic trust write. Hook
+approval for installed plugins covers both the declaration and the bundle contents. Legacy
+declaration-only approvals pin a shared content baseline on first successful verification.
+Every execution verifies the current contents, and command and MCP hooks share their timeout
+between verification and execution. Remote marketplace names are reserved for their cache scopes.
+
+The source adapter replaces Codex account-backed catalog and download requests. It uses the
+bundle's App declarations and keeps installed enablement in the service's own snapshot.
+Workspace sharing catalogs and account-backed listings remain separate from this adapter.
+
 ### Thread-owned product configuration refresh
 
 A coding thread built with product configuration and PluginServices now uses its own loaded
