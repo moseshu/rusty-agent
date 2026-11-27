@@ -19,6 +19,7 @@ use super::{
 };
 use crate::config::model_catalog_remote::ApiKeyModelDiscovery;
 use crate::skills::{HostSkillsLoadInput, HostSkillsService, HostSkillsSnapshot};
+use crate::thread_config::{ThreadConfigGeneration, ThreadConfigRefresh};
 use futures::StreamExt;
 use ra_config::{ConfigLayerSource, Feature, ManagedFeatures};
 use ra_config::{ConfigLayerStack, ConfigLoadOptions, McpServerConfig, ThreadConfigLoader};
@@ -309,11 +310,11 @@ pub struct PluginServices {
     pub plugins: Arc<PluginsManager>,
     pub skills: Arc<HostSkillsService>,
     changes: watch::Sender<u64>,
-    hook_generation: std::sync::atomic::AtomicU64,
+    thread_changes: watch::Sender<ThreadConfigGeneration>,
     // Direct callers receive the same serialization as app-server's global config queue.
     writes: Mutex<()>,
-    // Loaded threads' hook refreshes, which a write asking to reload user config waits for.
-    hook_reloads: std::sync::Mutex<Vec<Weak<crate::thread_hooks::HookRefresh>>>,
+    // Loaded threads' runtime refreshes, which a write asking to reload user config waits for.
+    thread_reloads: std::sync::Mutex<Vec<Weak<ThreadConfigRefresh>>>,
     pub(crate) api_key_model_discovery: ApiKeyModelDiscovery,
 }
 impl PluginServices {
@@ -327,9 +328,9 @@ impl PluginServices {
             plugins,
             skills,
             changes: watch::channel(0).0,
-            hook_generation: std::sync::atomic::AtomicU64::new(0),
+            thread_changes: watch::channel(ThreadConfigGeneration::default()).0,
             writes: Mutex::new(()),
-            hook_reloads: std::sync::Mutex::new(Vec::new()),
+            thread_reloads: std::sync::Mutex::new(Vec::new()),
             api_key_model_discovery: ApiKeyModelDiscovery::default(),
         })
     }
@@ -344,30 +345,36 @@ impl PluginServices {
             }
         })
     }
-    /// Clears shared parse caches and marks every registered session for source reconciliation.
+    /// Refreshes sources using the configuration already loaded in each thread.
     pub fn invalidate(&self) {
-        self.clear_source_caches();
-        self.changes.send_modify(|generation| {
-            self.hook_generation
-                .fetch_add(1, std::sync::atomic::Ordering::Release);
-            *generation = generation.wrapping_add(1);
+        self.invalidate_caches();
+        self.thread_changes.send_modify(|generation| {
+            generation.sources = generation.sources.wrapping_add(1);
         });
     }
-    /// Clears shared parse caches and tells cache consumers, without reloading the configuration
-    /// of loaded threads' hooks: Codex's `handle_config_mutation` for writes that do not ask for a
-    /// user-config reload.
+
+    /// Refreshes shared caches and standalone consumers.
     pub(crate) fn invalidate_caches(&self) {
         self.clear_source_caches();
         self.changes
             .send_modify(|generation| *generation = generation.wrapping_add(1));
     }
-    pub(crate) fn hook_generation(&self) -> u64 {
-        self.hook_generation
-            .load(std::sync::atomic::Ordering::Acquire)
+
+    pub(crate) fn subscribe_thread_changes(&self) -> watch::Receiver<ThreadConfigGeneration> {
+        self.thread_changes.subscribe()
     }
-    pub(crate) fn publish_hooks_if_current(&self, expected: u64, publish: impl FnOnce()) -> bool {
-        let _owner = self.changes.borrow();
-        if self.hook_generation() != expected {
+
+    pub(crate) fn thread_config_generation(&self) -> ThreadConfigGeneration {
+        *self.thread_changes.borrow()
+    }
+
+    pub(crate) fn publish_runtime_if_current(
+        &self,
+        expected: ThreadConfigGeneration,
+        publish: impl FnOnce(),
+    ) -> bool {
+        let owner = self.thread_changes.borrow();
+        if *owner != expected {
             return false;
         }
         publish();
@@ -435,21 +442,21 @@ impl PluginServices {
             .plugins
             .install_plugin(&config.config_layer_stack, request)
             .await?;
-        self.invalidate();
+        self.reload_user_config().await;
         Ok(outcome)
     }
     pub async fn uninstall(&self, id: String) -> Result<(), super::PluginUninstallError> {
         let _write = self.writes.lock().await;
         self.plugins.uninstall_plugin(id).await?;
-        self.invalidate();
+        self.refresh_plugin_sources().await;
         Ok(())
     }
     pub async fn set_enabled(&self, id: String, enabled: bool) -> io::Result<()> {
         let _write = self.writes.lock().await;
-        // This is a configuration write, not an installation or an automatic trust grant.
+        // Match a single-value configuration write, which only clears shared caches.
         ra_config::set_user_plugin_enabled(self.config_manager.home().as_path(), id, enabled)
             .await?;
-        self.invalidate();
+        self.invalidate_caches();
         Ok(())
     }
     /// Writes one user-config value; plugin toggles go through this path as in the source.
@@ -521,11 +528,11 @@ impl PluginServices {
         Ok(())
     }
 
-    pub(super) fn loaded_hook_refresh(
+    pub(super) fn loaded_config_refresh(
         &self,
         thread_id: &str,
-    ) -> Option<Arc<crate::thread_hooks::HookRefresh>> {
-        self.hook_reloads
+    ) -> Option<Arc<ThreadConfigRefresh>> {
+        self.thread_reloads
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
@@ -533,23 +540,34 @@ impl PluginServices {
             .find(|refresh| refresh.is_bound_to(thread_id))
     }
 
-    /// Registers a loaded thread's hook refresh for writes that reload user configuration.
-    pub(crate) fn register_hook_reload(&self, refresh: &Arc<crate::thread_hooks::HookRefresh>) {
+    /// Registers a loaded thread's runtime refresh for writes that reload user configuration.
+    pub(crate) fn register_thread_reload(&self, refresh: &Arc<ThreadConfigRefresh>) {
         let mut reloads = self
-            .hook_reloads
+            .thread_reloads
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         reloads.retain(|refresh| refresh.strong_count() > 0);
         reloads.push(Arc::downgrade(refresh));
     }
 
-    /// Codex's `reload_user_config` refreshes every loaded thread before the write responds, so
-    /// the next hook a thread runs, including the `SessionEnd` of an idle thread unloaded right
-    /// after the write, already uses the written handlers.
+    /// Codex's `reload_user_config` refreshes every loaded thread before the write responds.
+    /// Standalone consumers retain their independent subscription.
     async fn reload_user_config(&self) {
+        self.invalidate_caches();
+        self.thread_changes.send_modify(|generation| {
+            generation.reload = generation.reload.wrapping_add(1);
+        });
+        self.reconcile_threads().await;
+    }
+
+    pub(super) async fn refresh_plugin_sources(&self) {
         self.invalidate();
+        self.reconcile_threads().await;
+    }
+
+    async fn reconcile_threads(&self) {
         let reloads: Vec<_> = self
-            .hook_reloads
+            .thread_reloads
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
@@ -598,7 +616,7 @@ impl PluginServices {
             request,
         )
         .await?;
-        self.invalidate();
+        self.invalidate_caches();
         Ok(outcome)
     }
     pub async fn remove_marketplace(
@@ -619,7 +637,7 @@ impl PluginServices {
             request,
         )
         .await?;
-        self.invalidate();
+        self.invalidate_caches();
         Ok(outcome)
     }
     pub async fn upgrade_marketplaces(
@@ -640,7 +658,9 @@ impl PluginServices {
         })
         .await
         .map_err(|err| err.to_string())??;
-        self.invalidate();
+        if !outcome.upgraded_roots.is_empty() {
+            self.refresh_plugin_sources().await;
+        }
         Ok(outcome)
     }
     /// Explicit startup entry point; ordinary read/list calls need not initiate downloads.
@@ -782,29 +802,12 @@ impl PluginServices {
         runtime: &Arc<crate::mcp::CodingMcpRuntime>,
         cwd: AbsolutePathBuf,
     ) -> ConsumerBinding {
-        let fallback_cwd = cwd.clone();
         let user_file = self.config_manager.user_config_path().ok();
         self.bind_consumer(runtime, cwd, move |runtime, snapshot| {
-            let mut plan = crate::mcp::product_mcp_servers(
+            let plan = super::runtime_config::runtime_mcp_servers(
+                &snapshot.config,
                 &snapshot.mcp_catalog,
-                fallback_cwd.as_path(),
-                &snapshot.config.http_client_factory,
-            );
-            if snapshot
-                .config
-                .features
-                .enabled(Feature::McpToolListChanged)
-            {
-                crate::mcp::configure_tool_list_refresh(&mut plan.servers);
-            }
-            crate::mcp::configure_approval_sources(
-                &mut plan.servers,
-                &snapshot.config.config_layer_stack,
                 user_file.as_ref(),
-                snapshot
-                    .config
-                    .features
-                    .enabled(ra_config::Feature::ToolCallMcpElicitation),
             );
             async move {
                 let error = runtime

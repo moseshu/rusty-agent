@@ -153,7 +153,7 @@ impl CodingThreadFactory {
     async fn load_product_configuration(
         &self,
         mut builder: ConfigBuilder,
-        host: &CodingHost,
+        host: &mut CodingHost,
         request: &ThreadFactoryRequest,
     ) -> Result<(
         CodingThreadSettingsAdapter,
@@ -162,7 +162,9 @@ impl CodingThreadFactory {
     )> {
         let generation = host
             .plugin_services()
-            .map_or(0, |plugins| plugins.hook_generation());
+            .map_or_else(Default::default, |plugins| {
+                plugins.thread_config_generation()
+            });
         builder.harness_overrides_mut().cwd = Some(host.workspace_root().to_path_buf());
         ProductPermissionSource::apply_initial_policy(&mut builder, request.policy())
             .map_err(ra_core::error::Error::config)?;
@@ -274,7 +276,7 @@ impl ThreadFactory for CodingThreadFactory {
         let (settings, model_runtime, hooks) = match &self.product_config {
             Some(builder) => {
                 let (settings, runtime, hooks) =
-                    Box::pin(self.load_product_configuration(builder.clone(), &host, request))
+                    Box::pin(self.load_product_configuration(builder.clone(), &mut host, request))
                         .await?;
                 host = self.configure_product_host(host, &runtime, request);
                 (settings, Some(runtime), Some(hooks))

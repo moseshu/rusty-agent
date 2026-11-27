@@ -67,7 +67,7 @@ impl PluginManagement for PluginRequestProcessor {
                         .refresh_non_curated_plugin_cache_for_context(&context)
                         .await
                 {
-                    services.invalidate();
+                    services.refresh_plugin_sources().await;
                 }
                 let manager = services.plugins.clone();
                 let scope = context.clone();

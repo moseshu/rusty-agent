@@ -2,7 +2,7 @@
 //! The services' effective Host skills as the run's Host skill catalog.
 //!
 //! The source turn takes its skills from the thread's immutable skills snapshot. Each run here
-//! lists the current services snapshot for its cwd, so a configuration or plugin change reaches
+//! lists skills from its loaded thread configuration or the current standalone services, so changes reach
 //! the next run; explicit `$name` mentions then load main prompts through the existing Host
 //! prompt lifecycle. Reads go through the listed snapshot's own filesystem for the skill.
 
@@ -24,6 +24,7 @@ use crate::skills::HostSkillsSnapshot;
 pub struct PluginSkillProvider {
     services: Arc<PluginServices>,
     cwd: AbsolutePathBuf,
+    thread_config: Option<Arc<crate::thread_config::ThreadConfigRefresh>>,
     // The snapshot behind the latest listing; reads resolve skills against it.
     listed: Mutex<Option<HostSkillsSnapshot>>,
 }
@@ -35,21 +36,28 @@ impl PluginSkillProvider {
         Self {
             services,
             cwd,
+            thread_config: None,
             listed: Mutex::new(None),
         }
+    }
+
+    pub(crate) fn with_thread_config(
+        mut self,
+        thread_config: Option<Arc<crate::thread_config::ThreadConfigRefresh>>,
+    ) -> Self {
+        self.thread_config = thread_config;
+        self
     }
 }
 
 impl SkillProvider for PluginSkillProvider {
     fn list(&self, _: SkillListQuery) -> SkillProviderFuture<'_, SkillCatalog> {
         Box::pin(async move {
-            let snapshot = self
-                .services
-                .snapshot(self.cwd.clone())
-                .await
-                .map_err(|error| {
-                    SkillProviderError::new(format!("failed to reload config: {error}"))
-                })?;
+            let snapshot = match &self.thread_config {
+                Some(config) => config.plugin_snapshot().await,
+                None => self.services.snapshot(self.cwd.clone()).await,
+            }
+            .map_err(|error| SkillProviderError::new(format!("failed to load skills: {error}")))?;
             let skills = snapshot.skills;
             let catalog = catalog_from_outcome(skills.outcome());
             *self.listed.lock().unwrap_or_else(PoisonError::into_inner) = Some(skills);

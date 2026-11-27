@@ -18,6 +18,7 @@ pub(crate) struct PluginInputContributor {
     cwd: AbsolutePathBuf,
     mcp: Option<Arc<crate::mcp::CodingMcpRuntime>>,
     family: CapabilityFamily,
+    thread_config: Option<Arc<crate::thread_config::ThreadConfigRefresh>>,
 }
 
 impl PluginInputContributor {
@@ -25,11 +26,13 @@ impl PluginInputContributor {
         services: Arc<super::PluginServices>,
         cwd: AbsolutePathBuf,
         mcp: Option<Arc<crate::mcp::CodingMcpRuntime>>,
+        thread_config: Option<Arc<crate::thread_config::ThreadConfigRefresh>>,
     ) -> Result<Self> {
         Ok(Self {
             services,
             cwd,
             mcp,
+            thread_config,
             family: CapabilityFamily::new("plugin_mentions")?,
         })
     }
@@ -64,13 +67,11 @@ impl Capability for PluginInputContributor {
         if super::collect_explicit_plugin_ids(&input).is_empty() {
             return Ok(Vec::new());
         }
-        let snapshot = self
-            .services
-            .snapshot(self.cwd.clone())
-            .await
-            .map_err(|error| {
-                Error::config("failed to resolve mentioned plugins").with_source(error)
-            })?;
+        let snapshot = match &self.thread_config {
+            Some(config) => config.plugin_snapshot().await,
+            None => self.services.snapshot(self.cwd.clone()).await,
+        }
+        .map_err(|error| Error::config("failed to resolve mentioned plugins").with_source(error))?;
         let visible = match &self.mcp {
             Some(mcp) => mcp.visible_server_names(run).await?,
             None => Vec::new(),

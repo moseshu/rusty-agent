@@ -130,7 +130,7 @@ async fn config_write_refreshes_hooks_on_a_turn_without_policy_overrides() {
     assert!(!replacement_notify.exists());
 }
 
-fn install(home: &HooksHome, version: &str, log: &Path) {
+fn install(home: &HooksHome, version: &str, log: &Path) -> PathBuf {
     let source = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(source.path().join(".codex-plugin")).unwrap();
     std::fs::create_dir_all(source.path().join("hooks")).unwrap();
@@ -145,7 +145,9 @@ fn install(home: &HooksHome, version: &str, log: &Path) {
             absolute(source.path()),
             ra_coding::plugins::PluginId::parse("sample@test").unwrap(),
         )
-        .unwrap();
+        .unwrap()
+        .installed_path
+        .to_path_buf()
 }
 
 #[tokio::test]
@@ -375,4 +377,170 @@ async fn ordinary_config_writes_wait_for_an_explicit_reload_before_changing_load
     home.script.answer("after reload");
     server.run_turn(&mut connection, &thread, "reload").await;
     assert_eq!((log_lines(&old), log_lines(&new)), (3, 1));
+}
+
+fn write_reload_probe_server(home: &HooksHome) -> PathBuf {
+    let fixture = home.path("mcp_server.py");
+    std::fs::write(
+        &fixture,
+        r#"
+import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if 'id' not in message:
+        continue
+    if message['method'] == 'initialize':
+        result = {'protocolVersion':'2024-11-05','capabilities':{'tools':{}},'serverInfo':{'name':'probe','version':'1'}}
+    else:
+        result = {'tools':[{'name':'reload_probe','inputSchema':{'type':'object'}}]}
+    print(json.dumps({'jsonrpc':'2.0','id':message['id'],'result':result}), flush=True)
+"#,
+    )
+    .unwrap();
+    fixture
+}
+
+#[tokio::test]
+async fn explicit_reload_updates_plugin_skills_mcp_and_hooks_on_the_loaded_thread() {
+    let home = HooksHome::new();
+    let log = home.path("reload.log");
+    let plugin = install(&home, "1.0.0", &log);
+    let skill = plugin.join("skills/probe/SKILL.md");
+    std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    std::fs::write(
+        skill,
+        "---\nname: probe\ndescription: Find the reload probe.\n---\nReload probe body.\n",
+    )
+    .unwrap();
+    let fixture = write_reload_probe_server(&home);
+    std::fs::write(
+        plugin.join(".mcp.json"),
+        json!({"mcpServers": {"reload_probe": {"command": "python3", "args": [fixture]}}})
+            .to_string(),
+    )
+    .unwrap();
+    home.write_hooks(
+        "[features]\ncodex_hooks = true\nplugins = true\n[plugins.\"sample@test\"]\nenabled = true",
+    );
+
+    let (server, services) = server_with_plugins(&home).await;
+    let mut connection = server.connect(1).await;
+    let thread = start_thread(&server, &mut connection).await;
+    let plugin_enabled = "plugins.\"sample@test\".enabled";
+    for (phase, enabled, hook_count, mention_count) in [
+        ("initial", true, 1, 1),
+        ("cache-only write", true, 2, 2),
+        ("plugin sources invalidated", true, 3, 3),
+        ("reload disabled", false, 3, 3),
+        ("reload enabled", true, 4, 4),
+        ("uninstalled", false, 4, 4),
+    ] {
+        match phase {
+            "cache-only write" => {
+                server
+                    .call(
+                        &mut connection,
+                        "config/value/write",
+                        json!({"keyPath":plugin_enabled, "mergeStrategy":"replace", "value":false}),
+                    )
+                    .await;
+            }
+            "plugin sources invalidated" => services.invalidate(),
+            "reload disabled" | "reload enabled" => {
+                reload_write(&server, &mut connection, plugin_enabled, json!(enabled)).await;
+            }
+            "uninstalled" => {
+                server
+                    .call(
+                        &mut connection,
+                        "plugin/uninstall",
+                        json!({"pluginId":"sample@test"}),
+                    )
+                    .await;
+            }
+            _ => {}
+        }
+        home.script.answer("done");
+        server
+            .run_turn(
+                &mut connection,
+                &thread,
+                "Use [@sample](plugin://sample@test)",
+            )
+            .await;
+        let request = home.script.last_request();
+        let model_input = serde_json::to_string(request.input()).unwrap();
+        assert_eq!(
+            request
+                .system_instructions()
+                .unwrap_or_default()
+                .contains("Find the reload probe"),
+            enabled,
+            "{phase}",
+        );
+        assert_eq!(
+            model_input
+                .matches("Capabilities from the `sample` plugin:")
+                .count(),
+            mention_count,
+            "{phase}",
+        );
+        assert_eq!(
+            request
+                .tools()
+                .iter()
+                .any(|tool| tool.namespace() == Some("mcp__reload_probe")
+                    && tool.name() == "reload_probe"),
+            enabled,
+            "{phase}",
+        );
+        assert_eq!(log_lines(&log), hook_count, "{phase}");
+    }
+}
+
+#[tokio::test]
+async fn reload_refreshes_configured_mcp_and_adopts_new_managed_restrictions() {
+    let home = HooksHome::new();
+    home.write_hooks("");
+    let fixture = write_reload_probe_server(&home);
+    let cli = ra_config::TomlValue::try_from(json!({
+        "command": "python3", "args": [fixture]
+    }))
+    .unwrap();
+    let builder = home
+        .config_builder()
+        .cli_overrides(vec![("mcp_servers.cli_probe".to_owned(), cli)]);
+    let (server, _) = server_with_plugins_and_builder(&home, builder).await;
+    let mut connection = server.connect(1).await;
+    let thread = start_thread(&server, &mut connection).await;
+    let configured = json!({"command": "python3", "args": [fixture]});
+    for (phase, expected) in [
+        ("initial", vec!["mcp__cli_probe"]),
+        ("new server", vec!["mcp__cli_probe", "mcp__config_probe"]),
+        ("managed allowlist", vec!["mcp__cli_probe"]),
+    ] {
+        if phase == "managed allowlist" {
+            home.write_requirements("[mcp_servers.cli_probe.identity]\ncommand = 'python3'");
+        }
+        if phase != "initial" {
+            reload_write(
+                &server,
+                &mut connection,
+                "mcp_servers.config_probe",
+                configured.clone(),
+            )
+            .await;
+        }
+        home.script.answer("done");
+        server.run_turn(&mut connection, &thread, phase).await;
+        let request = home.script.last_request();
+        let mut namespaces: Vec<_> = request
+            .tools()
+            .iter()
+            .filter(|tool| tool.name() == "reload_probe")
+            .filter_map(|tool| tool.namespace())
+            .collect();
+        namespaces.sort_unstable();
+        assert_eq!(namespaces, expected, "{phase}");
+    }
 }

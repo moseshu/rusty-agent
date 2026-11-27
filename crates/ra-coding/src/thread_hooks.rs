@@ -32,6 +32,7 @@ use crate::hooks::{
 };
 use crate::host::CodingHost;
 use crate::shell_command::shell_detect::{DetectedShell, ShellType, default_user_shell};
+use crate::thread_config::{ThreadConfigGeneration, ThreadConfigRefresh};
 
 /// Builds the hook configuration of one configuration snapshot, with the hooks of its enabled
 /// plugins: Codex's `build_hooks_config`.
@@ -85,7 +86,7 @@ fn hook_shell(shell: &DetectedShell) -> (String, Vec<String>) {
 /// One thread's product hooks, for the app server to bind and close with the thread.
 pub struct CodingThreadHooks {
     runtime: Arc<ProductHookRuntime>,
-    refresh: OnceLock<Arc<HookRefresh>>,
+    refresh: OnceLock<Arc<ThreadConfigRefresh>>,
     refresh_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     executor: Arc<crate::thread_environments::ThreadExecutorHooks>,
     /// Warnings from loading the hooks, shown once the thread can report them.
@@ -158,12 +159,21 @@ impl CodingThreadHooks {
     pub(crate) async fn build_refreshing(
         config: Config,
         builder: ConfigBuilder,
-        host: &CodingHost,
+        host: &mut CodingHost,
         thread_id: SessionId,
-        generation: u64,
+        generation: ThreadConfigGeneration,
         environments: Option<&[ra_protocol::server::protocol::TurnEnvironmentParams]>,
         role: crate::hooks::HookThreadRole,
     ) -> anyhow::Result<Self> {
+        let plugins = host.plugin_services().cloned();
+        let mcp = match &plugins {
+            Some(plugins) if host.mcp_runtime().is_none() => {
+                let mcp = ThreadConfigRefresh::build_mcp(&config, plugins).await?;
+                *host = host.clone().with_mcp_runtime(Arc::clone(&mcp));
+                Some(mcp)
+            }
+            _ => None,
+        };
         let hooks = Self::build(
             &config,
             host,
@@ -173,28 +183,24 @@ impl CodingThreadHooks {
             role,
         )
         .await?;
-        if let Some(plugins) = host.plugin_services() {
-            hooks.bind_refresh(config, builder, Arc::clone(plugins), generation);
+        if let Some(plugins) = plugins {
+            let refresh = Arc::new(ThreadConfigRefresh::new(
+                config,
+                generation,
+                builder,
+                plugins,
+                Arc::clone(&hooks.runtime),
+                mcp,
+            ));
+            hooks.bind_refresh(Arc::clone(&refresh));
+            host.bind_thread_config(refresh);
         }
         Ok(hooks)
     }
 
-    fn bind_refresh(
-        &self,
-        config: Config,
-        builder: ConfigBuilder,
-        plugins: Arc<crate::plugins::PluginServices>,
-        generation: u64,
-    ) {
-        let mut changes = plugins.subscribe();
-        let refresh = Arc::new(HookRefresh {
-            runtime: Arc::clone(&self.runtime),
-            plugins,
-            builder,
-            loaded_thread_id: Mutex::new(None),
-            state: tokio::sync::Mutex::new(HookRefreshState { config, generation }),
-        });
-        refresh.plugins.register_hook_reload(&refresh);
+    fn bind_refresh(&self, refresh: Arc<ThreadConfigRefresh>) {
+        let mut changes = refresh.subscribe();
+        refresh.register();
         let weak = Arc::downgrade(&refresh);
         self.refresh
             .set(refresh)
@@ -275,12 +281,14 @@ impl CodingThreadHooks {
     ) -> anyhow::Result<Self> {
         let generation = host
             .plugin_services()
-            .map_or(0, |plugins| plugins.hook_generation());
+            .map_or_else(Default::default, |plugins| {
+                plugins.thread_config_generation()
+            });
         let config = builder.clone().build().await?;
         Box::pin(Self::build_refreshing(
             config,
             builder,
-            host,
+            &mut host.clone(),
             thread_id,
             generation,
             None,
@@ -294,7 +302,7 @@ impl CodingThreadHooks {
     #[doc(hidden)]
     pub async fn refresh_generation_for_test(&self) -> Option<u64> {
         match self.refresh.get() {
-            Some(refresh) => Some(refresh.state.lock().await.generation),
+            Some(refresh) => Some(refresh.applied_generation().await),
             None => None,
         }
     }
@@ -379,10 +387,7 @@ impl ThreadProductRuntime for CodingThreadHooks {
         self.runtime.bind_thread_events(events);
         self.runtime.bind_transcript(binding.thread_handle());
         if let Some(refresh) = self.refresh.get() {
-            *refresh
-                .loaded_thread_id
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(binding.thread_id().clone());
+            refresh.bind_thread(Some(binding.thread_id().clone()));
         }
     }
 
@@ -402,11 +407,7 @@ impl ThreadProductRuntime for CodingThreadHooks {
 
     async fn close(&self) {
         if let Some(refresh) = self.refresh.get() {
-            refresh
-                .loaded_thread_id
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
+            refresh.bind_thread(None);
         }
         let task = self
             .refresh_task
@@ -416,6 +417,9 @@ impl ThreadProductRuntime for CodingThreadHooks {
         if let Some(task) = task {
             task.abort();
             let _ = task.await;
+        }
+        if let Some(refresh) = self.refresh.get() {
+            refresh.close().await;
         }
         self.executor.close();
         self.runtime.stop_background().await;
@@ -434,108 +438,6 @@ impl Drop for CodingThreadHooks {
             task.abort();
         }
     }
-}
-
-struct HookRefreshState {
-    config: Config,
-    generation: u64,
-}
-
-/// Serializes thread-owned configuration loads and turn activation. The service generation is
-/// the local equivalent of Codex's session configuration owner; the disabled plugin set is empty
-/// until the product accepts per-turn plugin disabling.
-pub(crate) struct HookRefresh {
-    runtime: Arc<ProductHookRuntime>,
-    plugins: Arc<crate::plugins::PluginServices>,
-    builder: ConfigBuilder,
-    loaded_thread_id: Mutex<Option<SessionId>>,
-    state: tokio::sync::Mutex<HookRefreshState>,
-}
-
-impl HookRefresh {
-    pub(crate) fn is_bound_to(&self, thread_id: &str) -> bool {
-        self.loaded_thread_id
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|id| id.as_str() == thread_id)
-    }
-
-    pub(crate) async fn feature_config_context(
-        &self,
-    ) -> (ra_paths::AbsolutePathBuf, ra_config::ConfigLayerStack) {
-        let state = self.state.lock().await;
-        (
-            state.config.cwd.clone(),
-            state.config.config_layer_stack.clone(),
-        )
-    }
-
-    pub(crate) async fn reconcile(&self, activate: bool) {
-        let mut state = self.state.lock().await;
-        loop {
-            let generation = self.plugins.hook_generation();
-            let reload = generation != state.generation;
-            if !reload && !activate {
-                return;
-            }
-            let config = if reload {
-                match self
-                    .builder
-                    .clone()
-                    .build()
-                    .await
-                    .and_then(|incoming| refreshed_hook_config(&state.config, &incoming))
-                {
-                    Ok(config) => config,
-                    Err(error) => {
-                        tracing::warn!(%error, "failed to reload thread hook configuration");
-                        return;
-                    }
-                }
-            } else {
-                state.config.clone()
-            };
-            let hooks = build_hooks_config(&config, Some(&self.plugins), &[]).await;
-            let changed = reload
-                || !self.runtime.current().matches_plugin_hooks(
-                    &hooks.plugin_hook_sources,
-                    &hooks.plugin_hook_load_warnings,
-                );
-            if self.plugins.publish_hooks_if_current(generation, || {
-                if changed {
-                    self.runtime.refresh(hooks);
-                }
-                state.config = config;
-                state.generation = generation;
-            }) {
-                return;
-            }
-            // A newer owner won while sources were loading. Rebuild from that owner's inputs.
-        }
-    }
-}
-
-/// The hooks subset of Codex's `resolve_runtime_refresh(User)`: refresh only the user
-/// layer and plugin policy. Feature flags, notify, trust and all non-user layers belong
-/// to the existing session, even when the incoming builder loaded newer values.
-fn refreshed_hook_config(current: &Config, incoming: &Config) -> std::io::Result<Config> {
-    #[derive(serde::Deserialize)]
-    struct RefreshToml {
-        #[serde(default)]
-        plugins: ra_config::types::PluginsConfigToml,
-    }
-    let layers = current
-        .config_layer_stack
-        .with_user_layer_from(&incoming.config_layer_stack);
-    let values: RefreshToml = layers
-        .effective_config()
-        .try_into()
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-    let mut config = current.clone();
-    config.config_layer_stack = layers;
-    config.plugins = values.plugins;
-    Ok(config)
 }
 
 /// The MCP executor of a host without an MCP runtime: MCP hooks fail and command hooks still run.

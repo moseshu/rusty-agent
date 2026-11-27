@@ -129,6 +129,7 @@ pub struct CodingHost {
     skill_catalog_prompt: crate::skills::SkillCatalogPromptConfig,
     skill_discovery: Option<crate::skills::SkillDiscoveryConfig>,
     plugin_skills: Option<Arc<crate::plugins::PluginServices>>,
+    thread_config: Option<Arc<crate::thread_config::ThreadConfigRefresh>>,
     user_input: Option<Arc<dyn UserInputPort>>,
     request_user_input: bool,
     collaboration: Option<Collaboration>,
@@ -197,6 +198,7 @@ impl CodingHost {
             skill_catalog_prompt: crate::skills::SkillCatalogPromptConfig::default(),
             skill_discovery: None,
             plugin_skills: None,
+            thread_config: None,
             user_input: None,
             request_user_input: false,
             collaboration: None,
@@ -333,8 +335,9 @@ impl CodingHost {
 
     /// Lists Host skills from explicitly selected plugin services on each run: the effective
     /// user, project, bundled and plugin skills for the workspace root, with configuration rules
-    /// applied. A configuration or plugin change reaches the next run. This replaces
-    /// [`Self::with_skill_discovery`]; configuring both fails agent assembly.
+    /// applied. Product threads use their loaded configuration and build a local MCP registry
+    /// unless the host supplies one. Standalone runs use the latest service configuration.
+    /// This replaces [`Self::with_skill_discovery`]; configuring both fails agent assembly.
     #[must_use]
     pub fn with_plugin_skills(mut self, services: Arc<crate::plugins::PluginServices>) -> Self {
         self.plugin_skills = Some(services);
@@ -391,6 +394,13 @@ impl CodingHost {
         self.plugin_skills.as_ref()
     }
 
+    pub(crate) fn bind_thread_config(
+        &mut self,
+        refresh: Arc<crate::thread_config::ThreadConfigRefresh>,
+    ) {
+        self.thread_config = Some(refresh);
+    }
+
     pub(crate) fn plugin_input_contributor(
         &self,
     ) -> ra_core::error::Result<Option<Arc<dyn Capability>>> {
@@ -407,6 +417,7 @@ impl CodingHost {
                         Arc::clone(services),
                         cwd,
                         self.mcp.clone(),
+                        self.thread_config.clone(),
                     )?,
                 ) as Arc<dyn Capability>)
             })
@@ -612,7 +623,8 @@ impl CodingHost {
                         .with_source(error)
                 })?;
             providers = providers.with_host_provider(Arc::new(
-                crate::plugins::PluginSkillProvider::new(Arc::clone(services), cwd),
+                crate::plugins::PluginSkillProvider::new(Arc::clone(services), cwd)
+                    .with_thread_config(self.thread_config.clone()),
             ));
         }
         if let Some(config) = &self.skill_discovery {

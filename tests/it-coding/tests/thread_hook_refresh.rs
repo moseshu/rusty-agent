@@ -10,11 +10,11 @@ use ra_coding::{
 use ra_config::{ConfigLoadOptions, LoaderOverrides, NoopThreadConfigLoader};
 use ra_core::session::SessionId;
 use ra_paths::AbsolutePathBuf;
-use ra_protocol::server::ThreadProductRuntime;
+use ra_protocol::server::{ThreadProductRuntime, protocol::ConfigBatchWriteParams};
 use std::{
     path::Path,
     sync::{
-        Arc,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -89,15 +89,8 @@ impl Fixture {
     fn write(&self, text: &str) {
         std::fs::write(self.home.path().join("config.toml"), text).unwrap();
     }
-    async fn settled(&self) {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while self.hooks.refresh_generation_for_test().await != Some(self.plugins.generation())
-            {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        })
-        .await
-        .unwrap();
+    async fn reload(&self) {
+        reload_user_config(&self.plugins).await;
     }
     async fn end(&self) {
         self.hooks
@@ -112,6 +105,18 @@ impl Fixture {
             .await;
     }
 }
+async fn reload_user_config(plugins: &PluginServices) {
+    plugins
+        .batch_write_config(ConfigBatchWriteParams {
+            edits: Vec::new(),
+            file_path: None,
+            expected_version: None,
+            reload_user_config: true,
+        })
+        .await
+        .unwrap();
+}
+
 fn section(event: &str, command: &str) -> String {
     format!(
         "[[hooks.{event}]]\n[[hooks.{event}.hooks]]\ntype = 'command'\ncommand = '''{command}'''\n"
@@ -127,7 +132,7 @@ async fn wait_file(path: &Path) {
     .unwrap();
 }
 #[tokio::test]
-async fn idle_invalidation_refreshes_user_hooks_and_preserves_feature_gate() {
+async fn idle_reload_refreshes_user_hooks_and_preserves_feature_gate() {
     let fixture = Fixture::new(vec![]).await;
     let log = fixture.home.path().join("end.log");
     fixture.write(&format!(
@@ -137,13 +142,11 @@ async fn idle_invalidation_refreshes_user_hooks_and_preserves_feature_gate() {
             &format!("echo updated >> '{}'", log.display())
         )
     ));
-    fixture.plugins.invalidate();
-    fixture.settled().await;
+    fixture.reload().await;
     fixture.end().await;
     assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), "updated");
     fixture.write("[features]\ncodex_hooks = false");
-    fixture.plugins.invalidate();
-    fixture.settled().await;
+    fixture.reload().await;
     assert!(
         fixture
             .hooks
@@ -172,8 +175,7 @@ async fn reload_uses_the_thread_builder_cli_overrides() {
         "[features]\ncodex_hooks = false\n{}",
         section("SessionEnd", &format!("echo user >> '{}'", log.display()))
     ));
-    fixture.plugins.invalidate();
-    fixture.settled().await;
+    fixture.reload().await;
     fixture.end().await;
     let contents = std::fs::read_to_string(log).unwrap();
     let mut lines: Vec<_> = contents.lines().collect();
@@ -182,7 +184,7 @@ async fn reload_uses_the_thread_builder_cli_overrides() {
     fixture.hooks.close().await;
 }
 #[tokio::test]
-async fn turn_activation_keeps_loaded_config_until_an_invalidation() {
+async fn turn_activation_keeps_loaded_config_until_explicit_reload() {
     let fixture = Fixture::new(vec![]).await;
     let before = fixture.hooks.runtime().current();
     fixture.write(&format!(
@@ -193,6 +195,15 @@ async fn turn_activation_keeps_loaded_config_until_an_invalidation() {
     assert!(Arc::ptr_eq(&before, &fixture.hooks.runtime().current()));
     fixture.plugins.invalidate();
     fixture.hooks.activate_turn().await;
+    assert!(
+        fixture
+            .hooks
+            .runtime()
+            .current()
+            .preview_session_end()
+            .is_empty()
+    );
+    fixture.reload().await;
     assert_eq!(
         fixture
             .hooks
@@ -205,19 +216,19 @@ async fn turn_activation_keeps_loaded_config_until_an_invalidation() {
     fixture.hooks.close().await;
 }
 #[tokio::test]
-async fn failed_reload_keeps_handlers_and_later_invalidation_recovers() {
-    let fixture = Fixture::new(vec![]).await;
+async fn failed_reload_keeps_handlers_and_later_reload_recovers() {
+    let loader = Arc::new(GatedLoader::default());
+    let fixture = Fixture::with_loader(vec![], loader.clone()).await;
     let before = fixture.hooks.runtime().current();
-    fixture.write("this is invalid TOML");
-    fixture.plugins.invalidate();
-    fixture.hooks.activate_turn().await;
+    loader.reject.store(true, Ordering::SeqCst);
+    fixture.reload().await;
     assert!(Arc::ptr_eq(&before, &fixture.hooks.runtime().current()));
+    loader.reject.store(false, Ordering::SeqCst);
     fixture.write(&format!(
         "[features]\ncodex_hooks = true\n{}",
         section("SessionEnd", "true")
     ));
-    fixture.plugins.invalidate();
-    fixture.settled().await;
+    fixture.reload().await;
     assert_eq!(
         fixture
             .hooks
@@ -242,6 +253,8 @@ async fn closing_stops_future_refreshes() {
 #[derive(Default)]
 struct GatedLoader {
     armed: AtomicBool,
+    reject: AtomicBool,
+    invalidate_on_load: Mutex<Option<Weak<PluginServices>>>,
     entered: tokio::sync::Notify,
     release: tokio::sync::Notify,
     loads: AtomicUsize,
@@ -257,6 +270,22 @@ impl ra_config::ThreadConfigLoader for GatedLoader {
                 self.entered.notify_one();
                 self.release.notified().await;
             }
+            if let Some(plugins) = self
+                .invalidate_on_load
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(Weak::upgrade)
+            {
+                plugins.invalidate();
+            }
+            if self.reject.load(Ordering::SeqCst) {
+                return Err(ra_config::ThreadConfigLoadError::new(
+                    ra_config::ThreadConfigLoadErrorCode::Internal,
+                    None,
+                    "test loader rejected the refresh",
+                ));
+            }
             Ok(vec![])
         })
     }
@@ -268,8 +297,7 @@ async fn invalidation_during_load_retries_with_the_latest_owner() {
     let allow = "[features]\ncodex_hooks = true\nplugins = true\n[plugins.\"sample@test\"]";
     install_plugin(fixture.home.path(), "1.0.0", "true");
     fixture.write(allow);
-    fixture.plugins.invalidate();
-    fixture.settled().await;
+    fixture.reload().await;
     assert_eq!(
         fixture
             .hooks
@@ -281,15 +309,19 @@ async fn invalidation_during_load_retries_with_the_latest_owner() {
     );
     let initial_loads = loader.loads.load(Ordering::SeqCst);
     loader.armed.store(true, Ordering::SeqCst);
-    fixture.plugins.invalidate();
+    let plugins = fixture.plugins.clone();
+    let response = tokio::spawn(async move { reload_user_config(&plugins).await });
     tokio::time::timeout(Duration::from_secs(5), loader.entered.notified())
         .await
         .unwrap();
     fixture.write(&format!("{allow}\n[plugins._default]\nenabled = false"));
     fixture.plugins.invalidate();
     loader.release.notify_one();
-    fixture.settled().await;
-    assert!(loader.loads.load(Ordering::SeqCst) >= initial_loads + 2);
+    tokio::time::timeout(Duration::from_secs(5), response)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(loader.loads.load(Ordering::SeqCst), initial_loads + 2);
     assert!(
         fixture
             .hooks
@@ -309,6 +341,52 @@ async fn invalidation_during_load_retries_with_the_latest_owner() {
     );
     fixture.hooks.close().await;
 }
+#[tokio::test]
+async fn stale_reload_stops_after_four_attempts_and_is_not_replayed_by_invalidation() {
+    let loader = Arc::new(GatedLoader::default());
+    let fixture = Fixture::with_loader(vec![], loader.clone()).await;
+    let initial_loads = loader.loads.load(Ordering::SeqCst);
+    fixture.write(&section("SessionEnd", "true"));
+    *loader.invalidate_on_load.lock().unwrap() = Some(Arc::downgrade(&fixture.plugins));
+    tokio::time::timeout(Duration::from_secs(5), fixture.reload())
+        .await
+        .expect("the reload returns while every attempt is stale");
+    assert_eq!(loader.loads.load(Ordering::SeqCst), initial_loads + 4);
+    assert!(
+        fixture
+            .hooks
+            .runtime()
+            .current()
+            .preview_session_end()
+            .is_empty()
+    );
+
+    *loader.invalidate_on_load.lock().unwrap() = None;
+    fixture.plugins.invalidate();
+    fixture.hooks.activate_turn().await;
+    assert_eq!(loader.loads.load(Ordering::SeqCst), initial_loads + 4);
+    assert!(
+        fixture
+            .hooks
+            .runtime()
+            .current()
+            .preview_session_end()
+            .is_empty()
+    );
+
+    fixture.reload().await;
+    assert_eq!(
+        fixture
+            .hooks
+            .runtime()
+            .current()
+            .preview_session_end()
+            .len(),
+        1
+    );
+    fixture.hooks.close().await;
+}
+
 fn install_plugin(home: &Path, version: &str, command: &str) {
     let source = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(source.path().join(".codex-plugin")).unwrap();
@@ -327,14 +405,13 @@ fn install_plugin(home: &Path, version: &str, command: &str) {
         .unwrap();
 }
 #[tokio::test]
-async fn activation_discovers_external_plugin_installation_and_toggles_refresh_idle_hooks() {
+async fn activation_discovers_external_plugins_and_toggles_apply_on_reload() {
     let fixture = Fixture::new(vec![]).await;
     fixture.write(
         "[features]\ncodex_hooks = true\nplugins = true\n[plugins.\"sample@test\"]\nenabled = true",
     );
     install_plugin(fixture.home.path(), "1.0.0", "true");
-    fixture.plugins.invalidate();
-    fixture.settled().await;
+    fixture.reload().await;
     assert_eq!(
         fixture
             .hooks
@@ -361,7 +438,17 @@ async fn activation_discovers_external_plugin_installation_and_toggles_refresh_i
         .set_enabled("sample@test".into(), false)
         .await
         .unwrap();
-    fixture.settled().await;
+    fixture.hooks.activate_turn().await;
+    assert_eq!(
+        fixture
+            .hooks
+            .runtime()
+            .current()
+            .preview_session_end()
+            .len(),
+        1
+    );
+    fixture.reload().await;
     assert!(
         fixture
             .hooks
@@ -375,7 +462,7 @@ async fn activation_discovers_external_plugin_installation_and_toggles_refresh_i
         .set_enabled("sample@test".into(), true)
         .await
         .unwrap();
-    fixture.settled().await;
+    fixture.reload().await;
     assert_eq!(
         fixture
             .hooks
@@ -388,7 +475,7 @@ async fn activation_discovers_external_plugin_installation_and_toggles_refresh_i
     fixture.hooks.close().await;
 }
 #[tokio::test]
-async fn invalidation_preserves_running_background_handlers() {
+async fn reload_preserves_running_background_handlers() {
     let fixture = Fixture::new(vec![]).await;
     let gate = fixture.home.path().join("release");
     let ready = fixture.home.path().join("ready");
@@ -405,8 +492,7 @@ async fn invalidation_preserves_running_background_handlers() {
             )
         )
     ));
-    fixture.plugins.invalidate();
-    fixture.settled().await;
+    fixture.reload().await;
     fixture
         .hooks
         .runtime()
@@ -424,8 +510,7 @@ async fn invalidation_preserves_running_background_handlers() {
         .await;
     wait_file(&ready).await;
     fixture.write("[features]\ncodex_hooks = true");
-    fixture.plugins.invalidate();
-    fixture.settled().await;
+    fixture.reload().await;
     std::fs::write(gate, "go").unwrap();
     wait_file(&completed).await;
     fixture.hooks.close().await;
@@ -448,8 +533,7 @@ async fn refresh_during_a_sync_dispatch_updates_the_next_dispatch() {
             )
         )
     ));
-    fixture.plugins.invalidate();
-    fixture.settled().await;
+    fixture.reload().await;
     let runtime = fixture.hooks.runtime().clone();
     let cwd = absolute(fixture.home.path());
     let running = tokio::spawn(async move {
@@ -468,8 +552,7 @@ async fn refresh_during_a_sync_dispatch_updates_the_next_dispatch() {
         "[features]\ncodex_hooks = true\n{}",
         section("SessionEnd", &format!("echo fresh >> '{}'", log.display()))
     ));
-    fixture.plugins.invalidate();
-    fixture.settled().await;
+    fixture.reload().await;
     assert!(!running.is_finished(), "the old dispatch remains in flight");
     fixture.end().await;
     assert_eq!(std::fs::read_to_string(log).unwrap().trim(), "fresh");
@@ -493,8 +576,7 @@ async fn a_disabled_session_does_not_enable_hooks_after_a_user_config_write() {
         "[features]\ncodex_hooks = true\n{}",
         section("SessionEnd", "true")
     ));
-    fixture.plugins.invalidate();
-    fixture.settled().await;
+    fixture.reload().await;
     assert!(
         fixture
             .hooks
@@ -557,8 +639,7 @@ async fn user_refresh_preserves_project_and_managed_hook_layers() {
         "SessionEnd",
         &format!("echo user-new >> '{}'", log.display()),
     ));
-    fixture.plugins.invalidate();
-    fixture.settled().await;
+    fixture.reload().await;
     fixture.end().await;
     let contents = std::fs::read_to_string(log).unwrap();
     let mut lines: Vec<_> = contents.lines().collect();

@@ -51,6 +51,7 @@ pub(crate) mod request_permissions;
 pub mod shell_command;
 pub mod skills;
 pub(crate) mod spawned;
+mod thread_config;
 pub mod thread_factory;
 pub mod thread_hooks;
 pub mod thread_items;

@@ -2323,30 +2323,41 @@ here; since spawned agents got rollouts of their own (see "Spawned agents are th
 under Unreleased), it reports the agent's own rollout, as Codex does, except in an ephemeral thread.
 Its `transcript_path` is the parent thread's transcript, as in Codex.
 
-### Thread-owned product hook refresh
+### Thread-owned product configuration refresh
 
-Coding threads with PluginServices now rebuild hooks on service invalidation with the thread's
-own ConfigBuilder as incoming input. Following Codex's user refresh contract, only the incoming
-user layer replaces the current user layer, and plugin policy is recalculated from the merged
-layers. Features (including CodexHooks and Plugins), notify, bypass_hook_trust, CLI overrides,
-and project or managed layers retain their session values. Turn submission checks plugin sources
-against the last loaded configuration, including external installation-version changes. The
-existing service generation guards publication; stale builds retry with current inputs, and
-reconfiguration preserves running background handlers.
+A coding thread built with product configuration and PluginServices now uses its own loaded
+configuration for plugin mentions, the Host skill catalog, hooks, and its local MCP registry.
+A successful `config/batchWrite` with `reloadUserConfig: true` reconciles loaded threads before
+the response. A local plugin install also waits for reconciliation. MCP connection startup
+continues in the background. The thread approval policy, models, and unrelated session
+settings retain their existing owners. In particular, reload preserves the hooks feature gate, legacy notify, and
+the original bypass-hook-trust value.
 
-Unlike Codex's distinct configuration and plugin refresh calls, the local watch signal combines
-both and reloads incoming configuration for either, so a plugin change can additionally bring in
-external user-file edits, but cannot replace other session layers or fixed runtime values.
-Invalidation is processed asynchronously. As in Codex's `reload_user_config`, a
-`config/batchWrite` with `reloadUserConfig: true` responds only after every loaded thread has
-reconciled its hooks, so an idle thread unloaded right after the write runs the written SessionEnd
-handlers. Other config writes, including `config/value/write`, a batch without
-`reloadUserConfig`, `skills/config/write` and `skills/extraRoots/set`, clear shared source caches and reconcile consumers such as MCP, but keep loaded
-threads' hook configuration until an explicit reloading write, matching Codex. A separate hook
-configuration generation prevents a cache-only mutation from reloading the user layer during turn
-activation. Activation also runs before steer submissions because per-turn
-plugin disabling is unsupported. Hosts without PluginServices have no refresh trigger. These are
-product-layer adaptations; framework RunHooks and provider-neutral core contracts are unchanged.
+The thread builder retains its CLI overrides and selected profile. Reload merges the incoming
+user layers for skills, plugins, and hooks with the retained layers. For MCP it takes the
+host-resolved ordinary server map with the current MCP, plugin, and relevant feature
+requirements. Compatible MCP connections survive and the existing hook refresh preserves
+running background handlers. Failed configuration loads retain the previous snapshot. Idle
+threads can run newly configured SessionEnd hooks without a turn in between.
+
+A regular config write clears shared caches while loaded configurations retain their user
+layers. Standalone skill and MCP consumers still use the latest service configuration, and
+the explicitly supplied shared MCP runtime retains its host-owned lifecycle and global
+protocol controls. The per-thread registry supplies model tools and hooks. New local MCP
+features in this refresh are limited to the wiring already supported by that registry,
+including the tool-list notification and tool approval controls. Executor transports, OAuth
+and EMA lifecycle, and server-initiated elicitation have separate implementation work.
+
+Plugin invalidation rebuilds hooks and MCP from the loaded configuration. A user-configuration
+reload reads the user layers explicitly. Marketplace add and remove refresh shared caches, and
+an upgrade refreshes loaded sources when it updates an installed root. Refresh retries up to
+four times when a newer generation wins publication. A failed or exhausted reload retains the
+last published configuration until another reload is requested.
+
+Codex schedules MCP prewarm after publishing its session configuration. The local registry
+publishes configuration and server registrations in one generation and reuses its existing
+startup path. Turn activation still checks hook sources for external installation-version
+changes. The Agents SDK tool and MCP lifecycle contracts are unchanged.
 
 PostToolUse feedback that replaces a tool's output is cut to that tool's budget, with Codex's 20%
 serialization allowance: an MCP tool's configured `output_token_limit`, otherwise the turn's

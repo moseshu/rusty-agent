@@ -745,6 +745,7 @@ An optional final license column overrides the default Apache-2.0 source license
 | `crates/ra-coding/src/hooks/legacy_notify.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/legacy_notify.rs |
 | `crates/ra-coding/src/hooks/mcp.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/mcp.rs |
 | `crates/ra-coding/src/hook_mcp_executor.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core/src/hook_mcp_executor.rs |
+| `crates/ra-coding/src/thread_config.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/core/src/config/runtime_refresh.rs; codex-rs/core/src/session/config_refresh.rs |
 | `crates/ra-coding/src/thread_hooks.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core/src/session/mod.rs::build_hooks_config; core/src/shell.rs::derive_exec_args (hook shell arguments) |
 | `crates/ra-coding/src/hooks/output_spill.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/output_spill.rs |
 | `crates/ra-coding/src/hooks/types.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/types.rs |

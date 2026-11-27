@@ -130,6 +130,8 @@ impl ManagedFeatures {
         let mut values = self.get().clone();
         for feature in [
             Feature::EnableMcpApps,
+            Feature::McpToolListChanged,
+            Feature::ToolCallMcpElicitation,
             Feature::SecretAuthStorage,
             Feature::McpOAuthRefreshCoordination,
         ] {

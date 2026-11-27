@@ -278,3 +278,23 @@ pub(crate) fn constrain_mcp_servers(
         servers
     })
 }
+
+/// Resolves local connections and their approval persistence from the same layered snapshot.
+pub(crate) fn runtime_mcp_servers(
+    config: &PluginRuntimeConfig,
+    catalog: &ra_mcp::ResolvedMcpCatalog,
+    user_file: Option<&AbsolutePathBuf>,
+) -> crate::mcp::ProductMcpServers {
+    let mut plan =
+        crate::mcp::product_mcp_servers(catalog, config.cwd.as_path(), &config.http_client_factory);
+    if config.features.enabled(Feature::McpToolListChanged) {
+        crate::mcp::configure_tool_list_refresh(&mut plan.servers);
+    }
+    crate::mcp::configure_approval_sources(
+        &mut plan.servers,
+        &config.config_layer_stack,
+        user_file,
+        config.features.enabled(Feature::ToolCallMcpElicitation),
+    );
+    plan
+}

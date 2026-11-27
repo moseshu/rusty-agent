@@ -83,7 +83,7 @@ impl PluginServices {
             thread_id,
         } = params;
         let config = if let Some(thread_id) = thread_id {
-            let refresh = self.loaded_hook_refresh(&thread_id).ok_or_else(|| {
+            let refresh = self.loaded_config_refresh(&thread_id).ok_or_else(|| {
                 JsonRpcErrorObject::invalid_request(format!("thread not found: {thread_id}"))
             })?;
             let (cwd, session_layers) = refresh.feature_config_context().await;

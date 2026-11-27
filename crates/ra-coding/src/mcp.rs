@@ -331,6 +331,21 @@ impl CodingMcpRuntime {
         &self,
         configs: Vec<McpServerConfig>,
     ) -> Result<Vec<McpServerStatus>> {
+        self.replace_mcp_servers_with(configs, |publish| {
+            publish();
+            true
+        })
+        .await?;
+        Ok(self.get_mcp_status())
+    }
+
+    /// Lets the thread publish the registry and the configuration that produced it together.
+    /// The callback returns false if a newer configuration already owns publication.
+    pub(crate) async fn replace_mcp_servers_with(
+        &self,
+        configs: Vec<McpServerConfig>,
+        commit: impl FnOnce(Box<dyn FnOnce() + '_>) -> bool + Send,
+    ) -> Result<bool> {
         validate_configs(&configs)?;
         // Hold the registry from reading the current set until the replaced entries are stopped,
         // so concurrent replacements and lifecycle commands see one consistent set.
@@ -378,14 +393,16 @@ impl CodingMcpRuntime {
             .cloned()
             .collect::<Vec<_>>();
         let started = self.started.load(std::sync::atomic::Ordering::Acquire);
-        let published = Arc::new(next);
-        {
+        let applied = commit(Box::new(|| {
             // Publish before the old entries are stopped so no model call captures a removed one.
             let mut entries = self.entries.write().unwrap_or_else(PoisonError::into_inner);
             for (entry, view) in view_updates {
                 *entry.view.lock().unwrap_or_else(PoisonError::into_inner) = view;
             }
-            *entries = published;
+            *entries = Arc::new(next);
+        }));
+        if !applied {
+            return Ok(false);
         }
         tokio::spawn(async move {
             let _registry = registry;
@@ -406,7 +423,7 @@ impl CodingMcpRuntime {
         })
         .await
         .map_err(|error| Error::config("MCP registry replacement failed").with_source(error))??;
-        Ok(self.get_mcp_status())
+        Ok(true)
     }
 
     /// Connects enabled servers concurrently, retaining each server's independent outcome.
