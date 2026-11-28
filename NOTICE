@@ -497,6 +497,7 @@ An optional final license column overrides the default Apache-2.0 source license
 | `crates/ra-executor/src/client/connection_failure.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/exec-server/src/client/connection_failure.rs |
 | `crates/ra-executor/src/client/rpc_http.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/exec-server/src/client/{rpc_http_client,http_response_body_stream}.rs |
 | `crates/ra-executor/src/client.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/exec-server/src/{client,client_recovery,client_refresh}.rs (filesystem-facing direct transport subset) |
+| `crates/ra-executor/src/environment/config.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/exec-server/src/environment_config.rs::discover_http_mcp_servers; codex-rs/exec-server/src/client.rs::read_environment_config |
 | `crates/ra-executor/src/client_api.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/exec-server/src/client_api.rs |
 | `crates/ra-executor/src/client_inbound_request_limit.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/exec-server/src/client_inbound_request_limit.rs |
 | `crates/ra-executor/src/client_transport.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/exec-server/src/client_transport.rs |
@@ -517,6 +518,7 @@ An optional final license column overrides the default Apache-2.0 source license
 | `crates/ra-executor/src/shell_environment.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/protocol/src/shell_environment.rs (scoped child variable scrubbing) |
 | `crates/ra-executor-protocol/src/capabilities.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/protocol/src/capabilities.rs |
 | `crates/ra-executor-protocol/src/protocol.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/exec-server-protocol/src/protocol.rs |
+| `crates/ra-executor-protocol/src/environment_config.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/exec-server-protocol/src/environment_config.rs |
 | `crates/ra-executor-protocol/src/rpc.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/exec-server-protocol/src/rpc.rs |
 | `crates/ra-filesystem/src/environment_accessor.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/file-system/src/environment_accessor.rs |
 | `crates/ra-filesystem/src/exec_permission_profile_serde.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/file-system/src/exec_permission_profile_serde.rs |
@@ -747,6 +749,7 @@ An optional final license column overrides the default Apache-2.0 source license
 | `crates/ra-coding/src/hooks/mcp.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/mcp.rs |
 | `crates/ra-coding/src/hook_mcp_executor.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core/src/hook_mcp_executor.rs |
 | `crates/ra-coding/src/thread_config.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/core/src/config/runtime_refresh.rs; codex-rs/core/src/session/config_refresh.rs |
+| `crates/ra-coding/src/thread_executor_mcp.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/core/src/session/mcp_runtime.rs::project_selected_environment_mcp_servers; codex-rs/core/src/mcp.rs::runtime_config_for_step; codex-rs/ext/mcp/src/plugin/discovery.rs::metadata_from_discovery |
 | `crates/ra-coding/src/thread_hooks.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core/src/session/mod.rs::build_hooks_config; core/src/shell.rs::derive_exec_args (hook shell arguments) |
 | `crates/ra-coding/src/hooks/output_spill.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/output_spill.rs |
 | `crates/ra-coding/src/hooks/types.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/types.rs |

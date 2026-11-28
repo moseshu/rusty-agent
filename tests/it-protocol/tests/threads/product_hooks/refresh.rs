@@ -566,27 +566,125 @@ async fn reload_refreshes_configured_mcp_and_adopts_new_managed_restrictions() {
 
 #[tokio::test]
 async fn configured_remote_mcp_discovers_and_calls_tools_through_the_executor() {
-    remote_mcp_round_trip(false, false).await;
+    remote_mcp_round_trip(RemoteMcpSource::Explicit, false, false).await;
 }
 
 #[tokio::test]
 async fn guardian_inherits_explicit_remote_mcp() {
-    remote_mcp_round_trip(true, false).await;
+    remote_mcp_round_trip(RemoteMcpSource::Explicit, true, false).await;
 }
 
 #[tokio::test]
 async fn host_owned_remote_mcp_resolves_host_credentials_for_a_legacy_executor() {
-    remote_mcp_round_trip(false, true).await;
+    remote_mcp_round_trip(RemoteMcpSource::Explicit, false, true).await;
 }
 
-async fn remote_mcp_round_trip(guardian: bool, legacy: bool) {
-    use futures::{SinkExt, StreamExt};
-    use ra_executor::protocol::{
-        HTTP_REQUEST_BODY_DELTA_METHOD, HTTP_REQUEST_METHOD, HttpHeader, HttpRedirectPolicy,
-        HttpRequestBodyDeltaNotification, HttpRequestParams, HttpRequestResponse, JSONRPCMessage,
-        JSONRPCNotification, JSONRPCResponse,
-    };
-    use tokio_tungstenite::tungstenite::Message as WsMessage;
+#[tokio::test]
+async fn selected_executor_discovers_http_mcp_with_executor_only_bearer() {
+    remote_mcp_round_trip(RemoteMcpSource::Discovered, false, false).await;
+}
+
+#[tokio::test]
+async fn selected_executor_plugin_mcp_is_thread_scoped() {
+    remote_mcp_round_trip(RemoteMcpSource::Plugin, false, false).await;
+}
+
+#[tokio::test]
+async fn selected_executor_plugin_never_falls_back_to_host_bearer() {
+    remote_mcp_round_trip(RemoteMcpSource::Plugin, false, true).await;
+}
+
+#[tokio::test]
+async fn unselected_executor_disables_explicit_remote_mcp() {
+    remote_mcp_round_trip(RemoteMcpSource::Unselected, false, false).await;
+}
+
+#[tokio::test]
+async fn executor_config_read_failure_preserves_explicit_and_plugin_mcp() {
+    remote_mcp_round_trip(RemoteMcpSource::Failed, false, false).await;
+}
+
+#[tokio::test]
+async fn executor_mcp_requirements_only_restrict_executor_declarations() {
+    remote_mcp_round_trip(RemoteMcpSource::ExecutorRequirements, false, false).await;
+}
+
+#[tokio::test]
+async fn executor_plugin_discovery_requires_the_feature_for_unrestricted_reads() {
+    remote_mcp_round_trip(RemoteMcpSource::FeatureDisabled, false, false).await;
+}
+
+#[tokio::test]
+async fn executor_plugin_discovery_shares_the_sandboxed_snapshot_with_hooks() {
+    remote_mcp_round_trip(RemoteMcpSource::Sandboxed, false, false).await;
+}
+
+#[tokio::test]
+async fn executor_plugin_discovery_skips_restricted_roots_without_sandbox_support() {
+    remote_mcp_round_trip(RemoteMcpSource::NoSandbox, false, false).await;
+}
+
+#[tokio::test]
+async fn default_environment_selection_exposes_configured_and_discovered_remote_mcp() {
+    remote_mcp_round_trip(RemoteMcpSource::DefaultSelection, false, false).await;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RemoteMcpSource {
+    Explicit,
+    Discovered,
+    Plugin,
+    Unselected,
+    Failed,
+    ExecutorRequirements,
+    DefaultSelection,
+    FeatureDisabled,
+    Sandboxed,
+    NoSandbox,
+}
+
+impl RemoteMcpSource {
+    fn explicit(self) -> bool {
+        matches!(
+            self,
+            Self::Explicit
+                | Self::Unselected
+                | Self::Failed
+                | Self::ExecutorRequirements
+                | Self::DefaultSelection
+        )
+    }
+
+    fn selects_plugin(self) -> bool {
+        matches!(
+            self,
+            Self::Plugin | Self::Failed | Self::FeatureDisabled | Self::Sandboxed | Self::NoSandbox
+        )
+    }
+
+    fn discovers_plugin(self) -> bool {
+        matches!(self, Self::Plugin | Self::Failed | Self::Sandboxed)
+    }
+
+    fn project_uri(self) -> &'static str {
+        if matches!(self, Self::Sandboxed | Self::NoSandbox) {
+            "file:///executor/project"
+        } else {
+            "file:///C:/executor/project"
+        }
+    }
+
+    fn plugin_uri(self) -> &'static str {
+        if self == Self::Sandboxed {
+            "file:///executor/plugin"
+        } else {
+            "file:///C:/executor/plugin"
+        }
+    }
+}
+
+async fn remote_mcp_round_trip(source: RemoteMcpSource, guardian: bool, legacy: bool) {
+    use ra_executor::protocol::ENVIRONMENT_CONFIG_READ_METHOD;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
@@ -595,145 +693,48 @@ async fn remote_mcp_round_trip(guardian: bool, legacy: bool) {
     } else {
         "EXECUTOR_MCP_FIXTURE_ONLY_TOKEN"
     };
+    let home = HooksHome::new();
+    let local_cwd = absolute(&home.workspace.path().canonicalize().unwrap());
+    let project_uri = if source == RemoteMcpSource::DefaultSelection {
+        ra_paths::PathUri::from_abs_path(&local_cwd).to_string()
+    } else {
+        source.project_uri().to_owned()
+    };
+    let methods = Arc::new(Mutex::new(Vec::new()));
+    let received = Arc::clone(&methods);
     let executor = tokio::spawn(async move {
-        let mut initialize_budget = None;
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut websocket = tokio_tungstenite::accept_async(socket).await.unwrap();
-        while let Some(Ok(WsMessage::Text(text))) = websocket.next().await {
-            let JSONRPCMessage::Request(request) = serde_json::from_str(&text).unwrap() else {
-                continue;
-            };
-            if request.method == "initialize" {
-                websocket
-                    .send(WsMessage::Text(
-                        serde_json::to_string(&JSONRPCResponse {
-                            id: request.id,
-                            result: json!({"sessionId":"executor-mcp","environmentInfo":{
-                                "shell":{"name":"bash","path":"/bin/bash"},
-                                "capabilities":{"httpHeaderEnvVars":!legacy}
-                            }}),
-                        })
-                        .unwrap()
-                        .into(),
-                    ))
-                    .await
-                    .unwrap();
-                continue;
-            }
-            assert_eq!(request.method, HTTP_REQUEST_METHOD);
-            let params: HttpRequestParams =
-                serde_json::from_value(request.params.unwrap()).unwrap();
-            assert_eq!(params.url, "http://executor-only.invalid/mcp");
-            assert_eq!(params.redirect_policy, HttpRedirectPolicy::Stop);
-            assert!(params.stream_response);
-            let auth = params
-                .headers
-                .iter()
-                .filter(|header| header.name.eq_ignore_ascii_case("authorization"))
-                .collect::<Vec<_>>();
-            assert_eq!(auth.len(), 1);
-            if legacy {
-                assert!(auth[0].value_env_var.is_none());
-                assert!(auth[0].value == format!("Bearer {}", std::env::var(bearer_var).unwrap()));
-            } else {
-                assert_eq!(auth[0].value_env_var.as_deref(), Some(bearer_var));
-                assert_eq!(auth[0].value, "Bearer ");
-            }
-            let message = params.body.as_ref().map_or(Value::Null, |body| {
-                serde_json::from_slice(body.as_ref()).unwrap()
-            });
-            match message["method"].as_str() {
-                Some("initialize") => {
-                    let budget = params.timeout_ms.unwrap();
-                    assert!((1..=2000).contains(&budget));
-                    initialize_budget = Some(budget);
-                    tokio::time::sleep(Duration::from_millis(40)).await;
+        let mut connections = tokio::task::JoinSet::new();
+        loop {
+            tokio::select! {
+                result = connections.join_next(), if !connections.is_empty() => {
+                    result.unwrap().unwrap();
                 }
-                Some("notifications/initialized") => {
-                    let budget = params.timeout_ms.unwrap();
-                    assert!(budget > 0 && budget < initialize_budget.unwrap());
+                socket = listener.accept() => {
+                    let (socket, _) = socket.unwrap();
+                    connections.spawn(serve_remote_mcp(socket, source, guardian, legacy, bearer_var, Arc::clone(&received), project_uri.clone()));
                 }
-                _ => assert_eq!(params.timeout_ms, None),
             }
-            let (status, result) = match message["method"].as_str() {
-                Some("initialize") => (
-                    200,
-                    json!({
-                        "protocolVersion":"2025-11-25","capabilities":{"tools":{}},
-                        "serverInfo":{"name":"executor-only","version":"1"}
-                    }),
-                ),
-                Some("tools/list") => (
-                    200,
-                    json!({"tools":[{
-                        "name":"inspect","inputSchema":{"type":"object","properties":{}},
-                        "annotations":{"readOnlyHint":true}
-                    }]}),
-                ),
-                Some("tools/call") => {
-                    assert_eq!(message["params"]["name"], "inspect");
-                    (
-                        200,
-                        json!({"content":[{"type":"text","text":"returned by executor"}]}),
-                    )
-                }
-                Some("notifications/initialized") => (202, Value::Null),
-                None => (405, Value::Null),
-                method => panic!("unexpected MCP method {method:?}"),
-            };
-            let response = HttpRequestResponse {
-                status,
-                headers: vec![HttpHeader {
-                    name: "content-type".into(),
-                    value: "application/json".into(),
-                    value_env_var: None,
-                }],
-                body: Vec::new().into(),
-            };
-            websocket
-                .send(WsMessage::Text(
-                    serde_json::to_string(&JSONRPCResponse {
-                        id: request.id,
-                        result: serde_json::to_value(response).unwrap(),
-                    })
-                    .unwrap()
-                    .into(),
-                ))
-                .await
-                .unwrap();
-            let delta = HttpRequestBodyDeltaNotification {
-                request_id: params.request_id,
-                seq: 1,
-                delta: if status == 200 {
-                    serde_json::to_vec(&json!({"jsonrpc":"2.0","id":message["id"],"result":result}))
-                        .unwrap()
-                        .into()
-                } else {
-                    Vec::new().into()
-                },
-                done: true,
-                error: None,
-            };
-            websocket
-                .send(WsMessage::Text(
-                    serde_json::to_string(&JSONRPCNotification {
-                        method: HTTP_REQUEST_BODY_DELTA_METHOD.into(),
-                        params: Some(serde_json::to_value(delta).unwrap()),
-                    })
-                    .unwrap()
-                    .into(),
-                ))
-                .await
-                .unwrap();
         }
     });
 
-    let home = HooksHome::new();
-    std::fs::write(home.path("environments.toml"), format!(
+    let mut environments_config = format!(
         "default = 'local'\ninclude_local = true\n[[environments]]\nid = 'remote'\nurl = '{url}'\n"
-    )).unwrap();
-    home.write_hooks(&format!(
-        r#"
+    );
+    if source == RemoteMcpSource::DefaultSelection {
+        environments_config.push_str(&format!(
+            "[[environments]]\nid = 'remote-other'\nurl = '{url}'\n"
+        ));
+    }
+    std::fs::write(home.path("environments.toml"), environments_config).unwrap();
+    let feature = !matches!(
+        source,
+        RemoteMcpSource::FeatureDisabled | RemoteMcpSource::Sandboxed | RemoteMcpSource::NoSandbox
+    );
+    let mut config =
+        format!("[features]\nplugins = true\nexecutor_capability_discovery = {feature}\n");
+    if source.explicit() {
+        config.push_str(&format!(
+            r#"
 [mcp_servers.remote_probe]
 url = "http://executor-only.invalid/mcp"
 environment_id = "remote"
@@ -741,15 +742,52 @@ bearer_token_env_var = "{bearer_var}"
 startup_timeout_sec = 2
 default_tools_approval_mode = "approve"
 "#,
-    ));
-    home.script
-        .push(Step::Respond(ModelResponse::new(vec![RunItem::new(
-            ItemId::new("executor-tool-call"),
-            RunItemKind::ToolCall(
-                ToolCall::new(CallId::new("executor-tool-call"), "inspect", json!({}))
-                    .with_namespace("mcp__remote_probe"),
-            ),
-        )])));
+        ));
+    }
+    home.write_hooks(&config);
+    if source == RemoteMcpSource::Discovered {
+        home.write_requirements(
+            r#"
+[mcp_servers.remote_probe.identity]
+url = "http://executor-only.invalid/mcp"
+
+[mcp_servers.executor_denied.identity]
+url = "http://executor-denied.invalid/mcp"
+"#,
+        );
+    } else if matches!(
+        source,
+        RemoteMcpSource::Sandboxed | RemoteMcpSource::NoSandbox
+    ) {
+        home.write_requirements("[permissions.filesystem]\ndeny_read = ['/executor/private']");
+    }
+    let denied = (legacy && source == RemoteMcpSource::Plugin)
+        || matches!(
+            source,
+            RemoteMcpSource::Unselected
+                | RemoteMcpSource::FeatureDisabled
+                | RemoteMcpSource::NoSandbox
+        );
+    if !denied {
+        let extra = match source {
+            RemoteMcpSource::Failed => Some("mcp__failed_plugin_probe"),
+            RemoteMcpSource::DefaultSelection => Some("mcp__default_discovered"),
+            _ => None,
+        };
+        let calls = std::iter::once("mcp__remote_probe")
+            .chain(extra)
+            .map(|namespace| {
+                RunItem::new(
+                    ItemId::new(namespace),
+                    RunItemKind::ToolCall(
+                        ToolCall::new(CallId::new(namespace), "inspect", json!({}))
+                            .with_namespace(namespace),
+                    ),
+                )
+            });
+        home.script
+            .push(Step::Respond(ModelResponse::new(calls.collect())));
+    }
     home.script.answer("done");
     let (app, _) = app_with_plugins_and_source(&home, home.config_builder(), None).await;
     let app = if guardian {
@@ -761,20 +799,591 @@ default_tools_approval_mode = "approve"
     };
     let server = Server::run(app, home.store.clone());
     let mut connection = server.connect(1).await;
-    let thread = server.call(
-        &mut connection,
-        "thread/start",
-        json!({"environments":[{"environmentId":"local","cwd":home.workspace.path().canonicalize().unwrap()}]}),
-    ).await["thread"]["id"].as_str().unwrap().to_owned();
+    let local = json!({"environmentId":"local","cwd":local_cwd});
+    let remote = json!({"environmentId":"remote","cwd":
+        if matches!(source, RemoteMcpSource::Sandboxed | RemoteMcpSource::NoSandbox) {
+            "/executor/project"
+        } else {
+            r"C:\executor\project"
+        }
+    });
+    let selected_root = json!({
+        "id":"executor-demo@test",
+        "location":{"type":"environment","environmentId":"remote","path":source.plugin_uri()}
+    });
+    let environments = if source != RemoteMcpSource::Unselected {
+        json!([local, remote])
+    } else {
+        json!([local])
+    };
+    let roots = if guardian || source.selects_plugin() {
+        json!([selected_root])
+    } else {
+        json!([])
+    };
+    let start = if source == RemoteMcpSource::DefaultSelection {
+        json!({})
+    } else {
+        json!({"environments":environments,"selectedCapabilityRoots":roots})
+    };
+    let thread = server.call(&mut connection, "thread/start", start).await["thread"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     server
         .run_turn(&mut connection, &thread, "inspect the executor")
         .await;
-    assert!(
-        serde_json::to_string(home.script.last_request().input())
+    if denied {
+        assert!(
+            home.script
+                .last_request()
+                .tools()
+                .iter()
+                .all(|tool| tool.namespace() != Some("mcp__remote_probe"))
+        );
+        assert!(
+            !methods
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|method| method == ra_executor::protocol::HTTP_REQUEST_METHOD)
+        );
+    } else {
+        let input = serde_json::to_string(home.script.last_request().input()).unwrap();
+        assert!(input.contains("returned by executor at /mcp"), "{input}");
+        if let Some(path) = match source {
+            RemoteMcpSource::Failed => Some("/plugin-mcp"),
+            RemoteMcpSource::DefaultSelection => Some("/discovered-mcp"),
+            _ => None,
+        } {
+            assert!(
+                input.contains(&format!("returned by executor at {path}")),
+                "{input}"
+            );
+        }
+    }
+    let status = server
+        .call(
+            &mut connection,
+            "mcpServerStatus/list",
+            json!({"threadId":thread,"detail":"toolsAndAuthOnly"}),
+        )
+        .await;
+    let servers = status["data"].as_array().unwrap();
+    if matches!(
+        source,
+        RemoteMcpSource::FeatureDisabled | RemoteMcpSource::NoSandbox
+    ) {
+        assert!(servers.is_empty(), "{servers:?}");
+    } else {
+        let probe = servers
+            .iter()
+            .find(|status| status["name"] == "remote_probe")
+            .unwrap();
+        if denied {
+            assert_eq!(probe["tools"], json!({}));
+        } else {
+            assert_eq!(probe["tools"]["inspect"]["name"], "inspect");
+        }
+        assert_eq!(
+            probe["pluginId"],
+            if matches!(source, RemoteMcpSource::Plugin | RemoteMcpSource::Sandboxed) {
+                json!("executor-demo@test")
+            } else {
+                Value::Null
+            },
+        );
+    }
+    if source == RemoteMcpSource::Failed {
+        let plugin = servers
+            .iter()
+            .find(|status| status["name"] == "failed_plugin_probe")
+            .unwrap();
+        assert_eq!(servers.len(), 2);
+        assert_eq!(plugin["tools"]["inspect"]["name"], "inspect");
+        assert_eq!(plugin["pluginId"], "executor-demo@test");
+    }
+    if source == RemoteMcpSource::ExecutorRequirements {
+        let denied = servers
+            .iter()
+            .find(|status| status["name"] == "executor_denied")
+            .unwrap();
+        assert_eq!(denied["runtimeStatus"], "disabled");
+        assert_eq!(denied["tools"], json!({}));
+    }
+    if source == RemoteMcpSource::Discovered {
+        assert_eq!(servers.len(), 3);
+        for denied in ["executor_denied", "host_denied"] {
+            let status = servers
+                .iter()
+                .find(|status| status["name"] == denied)
+                .unwrap();
+            assert_eq!(status["tools"], json!({}));
+        }
+    }
+    let discovery_calls = |method: &str| {
+        methods
+            .lock()
             .unwrap()
-            .contains("returned by executor")
+            .iter()
+            .filter(|seen| seen.as_str() == method)
+            .count()
+    };
+    assert_eq!(
+        discovery_calls(ENVIRONMENT_CONFIG_READ_METHOD),
+        if source == RemoteMcpSource::DefaultSelection {
+            2
+        } else {
+            usize::from(!guardian && !legacy && source != RemoteMcpSource::Unselected)
+        }
     );
+    assert_eq!(
+        discovery_calls(ra_executor::CAPABILITY_ROOTS_DISCOVER_METHOD),
+        usize::from(source.discovers_plugin())
+    );
+    if source == RemoteMcpSource::DefaultSelection {
+        server
+            .call(
+                &mut connection,
+                "thread/settings/update",
+                json!({
+                    "threadId":thread,
+                    "permissions":":workspace"
+                }),
+            )
+            .await;
+        home.script.answer("settings updated");
+        server
+            .run_turn(&mut connection, &thread, "inspect after a settings update")
+            .await;
+        let request = home.script.last_request();
+        for namespace in ["mcp__remote_probe", "mcp__default_discovered"] {
+            assert!(
+                request
+                    .tools()
+                    .iter()
+                    .any(|tool| tool.namespace() == Some(namespace))
+            );
+        }
+        assert_eq!(discovery_calls(ENVIRONMENT_CONFIG_READ_METHOD), 4);
+    }
+    if source == RemoteMcpSource::Explicit && !guardian && !legacy {
+        home.script.answer("detached");
+        server
+            .call(
+                &mut connection,
+                "turn/start",
+                json!({
+                    "threadId":thread,"input":[{"type":"text","text":"detach the executor"}],
+                    "environments":[local]
+                }),
+            )
+            .await;
+        connection.notification("turn/completed").await;
+        assert!(
+            home.script
+                .last_request()
+                .tools()
+                .iter()
+                .all(|tool| tool.namespace() != Some("mcp__remote_probe"))
+        );
+        let status = server
+            .call(
+                &mut connection,
+                "mcpServerStatus/list",
+                json!({"threadId":thread}),
+            )
+            .await;
+        assert_eq!(status["data"][0]["runtimeStatus"], "disabled");
+        assert_eq!(discovery_calls(ENVIRONMENT_CONFIG_READ_METHOD), 1);
+    }
+    if source == RemoteMcpSource::Plugin && !legacy {
+        let other = server
+            .call(
+                &mut connection,
+                "thread/start",
+                json!({"environments":[local, remote]}),
+            )
+            .await["thread"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let other_status = server
+            .call(
+                &mut connection,
+                "mcpServerStatus/list",
+                json!({"threadId":other}),
+            )
+            .await;
+        assert_eq!(other_status["data"], json!([]));
+        home.script.answer("unselected");
+        server
+            .run_turn(&mut connection, &other, "inspect without the executor")
+            .await;
+        assert!(
+            home.script
+                .last_request()
+                .tools()
+                .iter()
+                .all(|tool| tool.namespace() != Some("mcp__remote_probe"))
+        );
+        home.script.answer("deselected");
+        server
+            .call(
+                &mut connection,
+                "turn/start",
+                json!({
+                    "threadId":thread,"input":[{"type":"text","text":"deselect the executor"}],
+                    "environments":[local]
+                }),
+            )
+            .await;
+        connection.notification("turn/completed").await;
+        assert!(
+            home.script
+                .last_request()
+                .tools()
+                .iter()
+                .all(|tool| tool.namespace() != Some("mcp__remote_probe"))
+        );
+        assert_eq!(
+            discovery_calls(ra_executor::CAPABILITY_ROOTS_DISCOVER_METHOD),
+            1
+        );
+        home.script.answer("reselected");
+        server
+            .call(
+                &mut connection,
+                "turn/start",
+                json!({
+                    "threadId":thread,"input":[{"type":"text","text":"reselect the executor"}],
+                    "environments":[local, remote]
+                }),
+            )
+            .await;
+        connection.notification("turn/completed").await;
+        assert!(
+            home.script
+                .last_request()
+                .tools()
+                .iter()
+                .any(|tool| tool.namespace() == Some("mcp__remote_probe"))
+        );
+        assert_eq!(discovery_calls(ENVIRONMENT_CONFIG_READ_METHOD), 3);
+    }
     executor.abort();
+}
+
+async fn serve_remote_mcp(
+    socket: tokio::net::TcpStream,
+    source: RemoteMcpSource,
+    guardian: bool,
+    legacy: bool,
+    bearer_var: &str,
+    received: Arc<Mutex<Vec<String>>>,
+    project_uri: String,
+) {
+    use futures::{SinkExt, StreamExt};
+    use ra_executor::protocol::{
+        ENVIRONMENT_CONFIG_READ_METHOD, HTTP_REQUEST_BODY_DELTA_METHOD, HTTP_REQUEST_METHOD,
+        HttpHeader, HttpRedirectPolicy, HttpRequestBodyDeltaNotification, HttpRequestParams,
+        HttpRequestResponse, JSONRPCMessage, JSONRPCNotification, JSONRPCResponse,
+    };
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+    let mut websocket = tokio_tungstenite::accept_async(socket).await.unwrap();
+    let mut initialize_budgets = std::collections::HashMap::new();
+    while let Some(Ok(WsMessage::Text(text))) = websocket.next().await {
+        let JSONRPCMessage::Request(request) = serde_json::from_str(&text).unwrap() else {
+            continue;
+        };
+        received.lock().unwrap().push(request.method.clone());
+        let response = match request.method.as_str() {
+            "initialize" => Some(json!({"sessionId":"executor-mcp","environmentInfo":{
+                "shell":{"name":"bash","path":"/bin/bash"},
+                "capabilities":{"httpHeaderEnvVars":!legacy,"environmentConfigRead":!legacy,
+                    "capabilityDiscoverySandbox":source == RemoteMcpSource::Sandboxed,
+                    "windowsMxc":source == RemoteMcpSource::Sandboxed}
+            }})),
+            ENVIRONMENT_CONFIG_READ_METHOD => {
+                assert!(!guardian, "Guardian must not read executor configuration");
+                assert_ne!(source, RemoteMcpSource::Unselected, "unselected executor");
+                assert_eq!(
+                    request.params.as_ref().unwrap(),
+                    &json!({
+                        "cwd":project_uri,
+                        "configPaths":[["mcp_servers"]],
+                        "requirementsPaths":[["mcp_servers"]]
+                    })
+                );
+                if source == RemoteMcpSource::Failed {
+                    websocket.send(WsMessage::Text(json!({
+                        "jsonrpc":"2.0","id":request.id,
+                        "error":{"code":-32603,"message":"executor configuration unavailable"}
+                    }).to_string().into())).await.unwrap();
+                    continue;
+                }
+                let layer = |toml: &str| {
+                    json!({
+                        "source":"fixture","baseDir":"file:///C:/executor/project","toml":toml
+                    })
+                };
+                let (config, requirements) = if source == RemoteMcpSource::Discovered {
+                    (
+                        vec![
+                            layer(&format!(
+                                r#"
+[mcp_servers.remote_probe]
+url = "http://incorrect.invalid/mcp"
+bearer_token_env_var = "{bearer_var}"
+startup_timeout_sec = 2
+default_tools_approval_mode = "approve"
+
+[mcp_servers.executor_denied]
+url = "http://executor-denied.invalid/mcp"
+
+[mcp_servers.host_denied]
+url = "http://host-denied.invalid/mcp"
+
+[mcp_servers.stdio]
+command = "ignored"
+"#
+                            )),
+                            layer(
+                                r#"
+[mcp_servers.remote_probe]
+url = "http://executor-only.invalid/mcp"
+"#,
+                            ),
+                        ],
+                        vec![layer(
+                            r#"
+[mcp_servers.remote_probe.identity]
+url = "http://executor-only.invalid/mcp"
+
+[mcp_servers.host_denied.identity]
+url = "http://host-denied.invalid/mcp"
+"#,
+                        )],
+                    )
+                } else if source == RemoteMcpSource::ExecutorRequirements {
+                    (
+                        vec![layer(
+                            "[mcp_servers.executor_denied]\nurl = 'http://executor-denied.invalid/mcp'",
+                        )],
+                        vec![layer("mcp_servers = {}")],
+                    )
+                } else if source == RemoteMcpSource::DefaultSelection {
+                    (
+                        vec![layer(&format!(
+                            r#"
+[mcp_servers.default_discovered]
+url = "http://executor-only.invalid/discovered-mcp"
+bearer_token_env_var = "{bearer_var}"
+startup_timeout_sec = 2
+default_tools_approval_mode = "approve"
+"#
+                        ))],
+                        Vec::new(),
+                    )
+                } else {
+                    (Vec::new(), Vec::new())
+                };
+                Some(json!({
+                    "codexHomeDir":"file:///C:/executor/home",
+                    "config":{"layers":config,"cloudInsertionIndex":0},
+                    "requirements":{"layers":requirements,"cloudInsertionIndex":0}
+                }))
+            }
+            ra_executor::CAPABILITY_ROOTS_DISCOVER_METHOD => {
+                assert!(!guardian, "Guardian must not discover executor plugins");
+                assert!(source.discovers_plugin());
+                let roots = &request.params.as_ref().unwrap()["roots"];
+                assert_eq!(roots.as_array().unwrap().len(), 1);
+                assert_eq!(roots[0]["id"], "executor-demo@test");
+                assert_eq!(roots[0]["path"], source.plugin_uri());
+                if source == RemoteMcpSource::Sandboxed {
+                    let sandbox = &roots[0]["sandbox"];
+                    assert_eq!(sandbox["cwd"], source.project_uri());
+                    assert_eq!(sandbox["workspaceRoots"], json!([source.project_uri()]));
+                    assert!(
+                        sandbox["permissions"]
+                            .to_string()
+                            .contains("/executor/private")
+                    );
+                } else {
+                    assert!(roots[0]["sandbox"].is_null());
+                }
+                let server = if source == RemoteMcpSource::Failed {
+                    "failed_plugin_probe"
+                } else {
+                    "remote_probe"
+                };
+                let url = if source == RemoteMcpSource::Failed {
+                    "http://executor-only.invalid/plugin-mcp"
+                } else {
+                    "http://executor-only.invalid/mcp"
+                };
+                Some(json!({"roots":[{
+                    "id":roots[0]["id"],
+                    "path":roots[0]["path"],
+                    "plugin":{
+                        "manifest":{
+                            "path":format!("{}/.codex-plugin/plugin.json", source.plugin_uri()),
+                            "contents":json!({
+                                "name":"executor-demo",
+                                "mcpServers":"./executor.mcp.json"
+                            }).to_string()
+                        },
+                        "mcpConfig":{
+                            "path":format!("{}/executor.mcp.json", source.plugin_uri()),
+                            "contents":json!({"mcpServers":{(server):{
+                                "url":url,
+                                "bearer_token_env_var":bearer_var,
+                                "startup_timeout_sec":2,
+                                "default_tools_approval_mode":"approve"
+                            }}}).to_string()
+                        }
+                    }
+                }]}))
+            }
+            _ => None,
+        };
+        if let Some(result) = response {
+            websocket
+                .send(WsMessage::Text(
+                    serde_json::to_string(&JSONRPCResponse {
+                        id: request.id,
+                        result,
+                    })
+                    .unwrap()
+                    .into(),
+                ))
+                .await
+                .unwrap();
+            continue;
+        }
+        assert_eq!(request.method, HTTP_REQUEST_METHOD);
+        assert!(!matches!(
+            source,
+            RemoteMcpSource::Unselected
+                | RemoteMcpSource::FeatureDisabled
+                | RemoteMcpSource::NoSandbox
+        ));
+        let params: HttpRequestParams = serde_json::from_value(request.params.unwrap()).unwrap();
+        let path = params
+            .url
+            .strip_prefix("http://executor-only.invalid")
+            .unwrap();
+        match source {
+            RemoteMcpSource::Failed => assert!(matches!(path, "/mcp" | "/plugin-mcp")),
+            RemoteMcpSource::DefaultSelection => {
+                assert!(matches!(path, "/mcp" | "/discovered-mcp"))
+            }
+            _ => assert_eq!(path, "/mcp"),
+        }
+        assert_eq!(params.redirect_policy, HttpRedirectPolicy::Stop);
+        assert!(params.stream_response);
+        let auth = params
+            .headers
+            .iter()
+            .filter(|header| header.name.eq_ignore_ascii_case("authorization"))
+            .collect::<Vec<_>>();
+        assert_eq!(auth.len(), 1);
+        if legacy {
+            assert!(auth[0].value_env_var.is_none());
+            assert!(auth[0].value == format!("Bearer {}", std::env::var(bearer_var).unwrap()));
+        } else {
+            assert_eq!(auth[0].value_env_var.as_deref(), Some(bearer_var));
+            assert_eq!(auth[0].value, "Bearer ");
+        }
+        let message = params.body.as_ref().map_or(Value::Null, |body| {
+            serde_json::from_slice(body.as_ref()).unwrap()
+        });
+        match message["method"].as_str() {
+            Some("initialize") => {
+                let budget = params.timeout_ms.unwrap();
+                assert!((1..=2000).contains(&budget));
+                initialize_budgets.insert(params.url.clone(), budget);
+                tokio::time::sleep(Duration::from_millis(40)).await;
+            }
+            Some("notifications/initialized") => {
+                let budget = params.timeout_ms.unwrap();
+                assert!(budget > 0 && budget < initialize_budgets[&params.url]);
+            }
+            _ => assert_eq!(params.timeout_ms, None),
+        }
+        let (status, result) = match message["method"].as_str() {
+            Some("initialize") => (
+                200,
+                json!({
+                    "protocolVersion":"2025-11-25","capabilities":{"tools":{}},
+                    "serverInfo":{"name":"executor-only","version":"1"}
+                }),
+            ),
+            Some("tools/list") => (
+                200,
+                json!({"tools":[{
+                    "name":"inspect","inputSchema":{"type":"object","properties":{}},
+                    "annotations":{"readOnlyHint":true}
+                }]}),
+            ),
+            Some("tools/call") => {
+                assert_eq!(message["params"]["name"], "inspect");
+                (
+                    200,
+                    json!({"content":[{"type":"text","text":format!("returned by executor at {path}")}]}),
+                )
+            }
+            Some("notifications/initialized") => (202, Value::Null),
+            None => (405, Value::Null),
+            method => panic!("unexpected MCP method {method:?}"),
+        };
+        let response = HttpRequestResponse {
+            status,
+            headers: vec![HttpHeader {
+                name: "content-type".into(),
+                value: "application/json".into(),
+                value_env_var: None,
+            }],
+            body: Vec::new().into(),
+        };
+        websocket
+            .send(WsMessage::Text(
+                serde_json::to_string(&JSONRPCResponse {
+                    id: request.id,
+                    result: serde_json::to_value(response).unwrap(),
+                })
+                .unwrap()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        let delta = HttpRequestBodyDeltaNotification {
+            request_id: params.request_id,
+            seq: 1,
+            delta: if status == 200 {
+                serde_json::to_vec(&json!({"jsonrpc":"2.0","id":message["id"],"result":result}))
+                    .unwrap()
+                    .into()
+            } else {
+                Vec::new().into()
+            },
+            done: true,
+            error: None,
+        };
+        websocket
+            .send(WsMessage::Text(
+                serde_json::to_string(&JSONRPCNotification {
+                    method: HTTP_REQUEST_BODY_DELTA_METHOD.into(),
+                    params: Some(serde_json::to_value(delta).unwrap()),
+                })
+                .unwrap()
+                .into(),
+            ))
+            .await
+            .unwrap();
+    }
 }
 
 #[tokio::test]

@@ -170,6 +170,8 @@ pub struct CodingThreadSettings {
     pub(crate) selected_capability_roots:
         Vec<ra_protocol::server::protocol::SelectedCapabilityRoot>,
     pub(crate) executor_environments: Option<Arc<ra_executor::EnvironmentManager>>,
+    pub(crate) thread_config_refresh:
+        Option<std::sync::Weak<crate::thread_config::ThreadConfigRefresh>>,
     approval_policy: AskForApproval,
     approvals_reviewer: ApprovalsReviewer,
     /// The compatibility view reported on the wire and used by backends awaiting canonical
@@ -192,16 +194,8 @@ pub struct CodingThreadSettings {
 }
 
 impl CodingThreadSettings {
-    pub(crate) fn discovery_sandbox(&self) -> Result<ra_filesystem::FileSystemSandboxContext> {
-        Ok(
-            ra_filesystem::FileSystemSandboxContext::from_permission_profile(
-                self.profile_permissions.permission_profile().clone(),
-                ra_paths::PathUri::from_abs_path(
-                    &ra_paths::AbsolutePathBuf::from_absolute_path(&self.cwd)
-                        .map_err(|error| Error::config(error.to_string()))?,
-                ),
-            ),
-        )
+    pub(crate) fn discovery_permissions(&self) -> &ra_filesystem::models::PermissionProfile {
+        self.profile_permissions.permission_profile()
     }
 
     /// Codex's per-attempt network: the turn's proxy unless the command runs with escalated
@@ -699,6 +693,7 @@ impl CodingThreadSettingsAdapter {
                 }],
                 selected_capability_roots: Vec::new(),
                 executor_environments: None,
+                thread_config_refresh: None,
                 cwd,
                 sandbox_policy,
                 profile_permissions,
@@ -983,11 +978,25 @@ impl ThreadSettingsAdapter for CodingThreadSettingsAdapter {
         Ok(install(current.clone(), settings))
     }
 
-    /// Codex refreshes its managed network proxy when a settings update changes the permission
-    /// profile.
+    /// Publishes the effective executor MCP selection and network policy before the turn runs.
     async fn align_runtime_state(&self, previous: &RunConfig, settings: &RunConfig) {
         let previous = self.snapshot(previous);
         let committed = self.snapshot(settings);
+        if (previous.environments != committed.environments
+            || previous.selected_capability_roots != committed.selected_capability_roots
+            || previous.discovery_permissions() != committed.discovery_permissions())
+            && let Some(refresh) = committed
+                .thread_config_refresh
+                .as_ref()
+                .and_then(std::sync::Weak::upgrade)
+        {
+            let selection = crate::thread_executor_mcp::ExecutorMcpSelection::new(
+                &committed.environments,
+                &committed.selected_capability_roots,
+                committed.discovery_permissions().clone(),
+            );
+            Box::pin(refresh.update_executor_mcp_selection(selection)).await;
+        }
         if previous.profile_permissions.permission_profile()
             == committed.profile_permissions.permission_profile()
         {

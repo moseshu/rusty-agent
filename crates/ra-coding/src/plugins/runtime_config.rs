@@ -162,18 +162,7 @@ impl PluginRuntimeConfig {
             .enumerate()
         {
             let mut plugin_mcp_servers = plugin.mcp_servers.clone();
-            filter_plugin_mcp_servers_by_requirements(
-                &plugin.config_name,
-                &mut plugin_mcp_servers,
-                self.config_layer_stack.requirements().plugins.as_ref(),
-            );
-            let empty_mcp_allowlist = self
-                .config_layer_stack
-                .requirements()
-                .mcp_servers
-                .as_ref()
-                .filter(|requirements| requirements.value.is_empty());
-            filter_mcp_servers_by_requirements(&mut plugin_mcp_servers, empty_mcp_allowlist);
+            self.apply_plugin_mcp_server_requirements(&plugin.config_name, &mut plugin_mcp_servers);
             let attribution = if plugin.is_agent_plugin() {
                 ra_mcp::McpPluginAttribution::agent_plugin(
                     plugin.config_name.clone(),
@@ -202,6 +191,26 @@ impl PluginRuntimeConfig {
             ));
         }
         catalog.build()
+    }
+
+    pub(crate) fn apply_plugin_mcp_server_requirements(
+        &self,
+        plugin_id: &str,
+        servers: &mut HashMap<String, McpServerConfig>,
+    ) {
+        let requirements = self.config_layer_stack.requirements();
+        filter_plugin_mcp_servers_by_requirements(
+            plugin_id,
+            servers,
+            requirements.plugins.as_ref(),
+        );
+        filter_mcp_servers_by_requirements(
+            servers,
+            requirements
+                .mcp_servers
+                .as_ref()
+                .filter(|requirements| requirements.value.is_empty()),
+        );
     }
 }
 

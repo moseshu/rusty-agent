@@ -170,6 +170,13 @@ impl McpServerStatus {
         self
     }
 
+    /// Records the plugin that contributed this MCP server.
+    #[must_use]
+    pub fn with_plugin_id(mut self, plugin_id: String) -> Self {
+        self.plugin_id = Some(plugin_id);
+        self
+    }
+
     /// Adds initialized server identity and capabilities.
     #[must_use]
     pub fn with_server_info(mut self, info: Value, capabilities: Value) -> Self {

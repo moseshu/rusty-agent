@@ -299,6 +299,27 @@ impl MessageProcessor {
         &self.outgoing
     }
 
+    fn thread_mcp_runtime(
+        &self,
+        thread_id: &str,
+    ) -> Result<Arc<dyn super::McpRuntimeControl>, JsonRpcErrorObject> {
+        let thread = self
+            .thread_manager
+            .get_thread(&ra_core::session::SessionId::new(thread_id))
+            .ok_or_else(|| {
+                JsonRpcErrorObject::invalid_request(format!("thread not found: {thread_id}"))
+            })?;
+        thread
+            .product
+            .as_ref()
+            .and_then(|product| product.mcp_runtime())
+            .ok_or_else(|| {
+                JsonRpcErrorObject::invalid_request(format!(
+                    "thread has no MCP runtime: {thread_id}"
+                ))
+            })
+    }
+
     #[cfg_attr(not(feature = "test-api"), allow(dead_code))]
     pub(crate) fn thread_manager(&self) -> &Arc<ThreadManager> {
         &self.thread_manager
@@ -516,10 +537,12 @@ impl MessageProcessor {
         }
         match client_request {
             ClientRequest::McpServerStatusList { params, .. } => {
-                let result = match self.mcp.get() {
-                    Ok(control) => super::mcp::prepare_list(control.as_ref(), params),
-                    Err(error) => Err(error),
+                let control = match params.thread_id.as_deref() {
+                    Some(thread_id) => self.thread_mcp_runtime(thread_id),
+                    None => self.mcp.get(),
                 };
+                let result =
+                    control.and_then(|control| super::mcp::prepare_list(control.as_ref(), params));
                 match result {
                     Ok(inventory) => {
                         let outgoing = Arc::clone(&self.outgoing);

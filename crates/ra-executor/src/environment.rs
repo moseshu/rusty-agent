@@ -43,6 +43,7 @@ use std::{
 };
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
+mod config;
 mod connect_options;
 mod discovery_recovery;
 pub use connect_options::RemoteEnvironmentOptions;

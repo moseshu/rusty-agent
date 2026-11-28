@@ -16,6 +16,7 @@ use crate::{
     hooks::ProductHookRuntime,
     mcp::{CodingMcpRuntime, ProductMcpServers},
     plugins::{PluginServices, PluginSnapshot},
+    thread_executor_mcp::{ExecutorMcpSelection, ThreadMcpDiscovery},
     thread_hooks::build_hooks_config,
 };
 
@@ -29,6 +30,7 @@ struct RefreshState {
     config: Config,
     generation: ThreadConfigGeneration,
     closed: bool,
+    selection: ExecutorMcpSelection,
 }
 
 /// Serializes refresh and turn activation under the same configuration owner.
@@ -37,6 +39,7 @@ pub(crate) struct ThreadConfigRefresh {
     mcp: Option<Arc<CodingMcpRuntime>>,
     plugins: Arc<PluginServices>,
     builder: ConfigBuilder,
+    discovery: Option<ThreadMcpDiscovery>,
     loaded_thread_id: Mutex<Option<SessionId>>,
     state: tokio::sync::Mutex<RefreshState>,
 }
@@ -49,17 +52,24 @@ impl ThreadConfigRefresh {
         plugins: Arc<PluginServices>,
         hooks: Arc<ProductHookRuntime>,
         mcp: Option<Arc<CodingMcpRuntime>>,
+        executor_mcp: Option<(ThreadMcpDiscovery, ExecutorMcpSelection)>,
     ) -> Self {
+        let (discovery, selection) = executor_mcp.map_or_else(
+            || (None, ExecutorMcpSelection::default()),
+            |(discovery, selection)| (Some(discovery), selection),
+        );
         Self {
             hooks,
             mcp,
             plugins,
             builder,
+            discovery,
             loaded_thread_id: Mutex::new(None),
             state: tokio::sync::Mutex::new(RefreshState {
                 config,
                 generation,
                 closed: false,
+                selection,
             }),
         }
     }
@@ -112,9 +122,17 @@ impl ThreadConfigRefresh {
         config: &Config,
         plugins: &PluginServices,
         remote_mcp: Option<Arc<ra_executor::EnvironmentManager>>,
+        discovery: Option<&(ThreadMcpDiscovery, ExecutorMcpSelection)>,
     ) -> ra_core::error::Result<Arc<CodingMcpRuntime>> {
         let owner = Arc::new(crate::mcp::ElicitationOwner::default());
-        let plan = mcp_plan(config, plugins, Some(&owner), remote_mcp.as_deref()).await;
+        let plan = mcp_plan(
+            config,
+            plugins,
+            Some(&owner),
+            remote_mcp.as_deref(),
+            discovery.map(|(discovery, selection)| (discovery, selection)),
+        )
+        .await;
         let naming = if config.prefix_mcp_tool_names() {
             McpToolNaming::Namespaced
         } else {
@@ -135,6 +153,35 @@ impl ThreadConfigRefresh {
             && let Err(error) = mcp.shutdown().await
         {
             tracing::warn!(%error, "failed to shut down thread MCP connections");
+        }
+    }
+
+    pub(crate) async fn update_executor_mcp_selection(&self, selection: ExecutorMcpSelection) {
+        let (Some(mcp), Some(discovery)) = (&self.mcp, &self.discovery) else {
+            return;
+        };
+        let mut state = self.state.lock().await;
+        if state.closed || state.selection == selection {
+            return;
+        }
+        // Reproject the committed configuration with the new selection. A concurrent reload
+        // takes the same lock and reuses this selection when it publishes a newer config.
+        let plan = mcp_plan(
+            &state.config,
+            &self.plugins,
+            mcp.elicitation_owner.as_ref(),
+            mcp.remote_mcp.as_deref(),
+            Some((discovery, &selection)),
+        )
+        .await;
+        if let Err(error) = Box::pin(mcp.replace_mcp_servers_with(plan.servers, |publish| {
+            publish();
+            state.selection = selection;
+            true
+        }))
+        .await
+        {
+            tracing::warn!(%error, "failed to reconcile the thread executor MCP selection");
         }
     }
 
@@ -177,6 +224,9 @@ impl ThreadConfigRefresh {
                         &self.plugins,
                         mcp.elicitation_owner.as_ref(),
                         mcp.remote_mcp.as_deref(),
+                        self.discovery
+                            .as_ref()
+                            .map(|discovery| (discovery, &state.selection)),
                     )
                     .await,
                 )),
@@ -234,12 +284,21 @@ async fn mcp_plan(
     plugins: &PluginServices,
     owner: Option<&Arc<crate::mcp::ElicitationOwner>>,
     remote_mcp: Option<&ra_executor::EnvironmentManager>,
+    discovery: Option<(&ThreadMcpDiscovery, &ExecutorMcpSelection)>,
 ) -> ProductMcpServers {
-    let config = config.plugin_runtime_config();
+    let plugin_config = config.plugin_runtime_config();
     let outcome = plugins
-        .plugins_for_config(&config.plugins_config_input())
+        .plugins_for_config(&plugin_config.plugins_config_input())
         .await;
-    let catalog = config.mcp_catalog(&outcome);
+    let catalog = plugin_config.mcp_catalog(&outcome);
+    let catalog = match discovery {
+        Some((discovery, selection)) => {
+            discovery
+                .project(config, &plugin_config, catalog, selection)
+                .await
+        }
+        None => catalog,
+    };
     let user_file = config
         .config_layer_stack
         .all_layers_low_to_high()
@@ -252,7 +311,7 @@ async fn mcp_plan(
         })
         .or_else(|| plugins.config_manager.user_config_path().ok());
     let plan = crate::plugins::runtime_config::runtime_mcp_servers(
-        &config,
+        &plugin_config,
         &catalog,
         user_file.as_ref(),
         owner,

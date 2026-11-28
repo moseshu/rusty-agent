@@ -7,8 +7,10 @@
     reason = "Internal records retain upstream field names and documentation; serde defines their wire contract."
 )]
 pub mod capabilities;
+mod environment_config;
 mod protocol;
 mod rpc;
+pub use environment_config::*;
 pub use protocol::*;
 pub use rpc::*;
 

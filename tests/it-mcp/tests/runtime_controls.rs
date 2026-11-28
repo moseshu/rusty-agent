@@ -688,7 +688,7 @@ async fn app_server_lists_pages_controls_connections_and_routes_status_to_ui() {
         (
             14,
             json!({"threadId":"thread-1"}),
-            "mcpServerStatus/list.threadId is not supported by the shared host runtime",
+            "thread not found: thread-1",
         ),
     ] {
         assert_eq!(

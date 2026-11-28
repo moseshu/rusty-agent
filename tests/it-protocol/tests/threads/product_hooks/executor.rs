@@ -1620,3 +1620,35 @@ mod mcp_permission;
 
 #[path = "mcp_unparsed.rs"]
 mod mcp_unparsed;
+
+#[tokio::test]
+async fn thread_mcp_status_lists_the_shared_runtime_the_thread_uses() {
+    let fixture = ExecutorFixture::new().await;
+    let expected = fixture
+        .mcp
+        .get_mcp_status()
+        .into_iter()
+        .map(|server| server.name().to_owned())
+        .collect::<Vec<_>>();
+    assert!(!expected.is_empty());
+    for product in [true, false] {
+        let server = fixture.server_at(fixture.home.workspace.path(), None, product);
+        let mut connection = server.connect(1).await;
+        let thread = start_thread(&server, &mut connection).await;
+        let status = server
+            .call(
+                &mut connection,
+                "mcpServerStatus/list",
+                json!({"threadId":thread}),
+            )
+            .await;
+        let names = status["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|server| server["name"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(names, expected);
+    }
+    fixture.mcp.shutdown().await.unwrap();
+}

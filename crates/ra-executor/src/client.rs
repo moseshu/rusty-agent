@@ -956,6 +956,15 @@ impl ExecServerClient {
         self.call_with_timeout_recovery(ENVIRONMENT_INFO_METHOD, &(), ENVIRONMENT_INFO_TIMEOUT)
             .await
     }
+    /// Reads the requested config and requirements paths from this executor.
+    pub async fn read_environment_config(
+        &self,
+        params: crate::protocol::EnvironmentConfigReadParams,
+    ) -> Result<crate::protocol::EnvironmentConfigReadResponse, ExecServerError> {
+        self.call(crate::protocol::ENVIRONMENT_CONFIG_READ_METHOD, &params)
+            .await
+    }
+
     pub async fn environment_status(&self) -> Result<EnvironmentStatus, ExecServerError> {
         // Health checks only reuse an existing RPC connection and never initiate recovery.
         let rpc_client = self.rpc_client_without_recovery()?;

@@ -1257,8 +1257,15 @@ impl McpRuntimeControl for CodingMcpRuntime {
         else {
             return futures::future::ready(McpServerStatus::new(name, Status::NotStarted)).boxed();
         };
-        let (status, generation) = entry.snapshot_with_generation();
+        let (mut status, generation) = entry.snapshot_with_generation();
         let view = entry.binding_view();
+        if let Some(plugin_id) = view
+            .product_policy
+            .as_ref()
+            .and_then(|policy| policy.plugin_id.clone())
+        {
+            status = status.with_plugin_id(plugin_id);
+        }
         let client = entry
             .ready()
             .then(|| entry.server.current_client().ok())

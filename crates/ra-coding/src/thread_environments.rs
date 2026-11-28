@@ -1,8 +1,7 @@
 // Adapted from openai/codex (Apache-2.0) @ 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052, modified.
 //! Selected environment discovery and the execution-step contexts retained for hook cleanup.
 //!
-//! This local product cannot route commands to remote environments yet, so those selections are
-//! rejected before input admission. Unselected roots stay persisted without being discovered.
+//! The primary execution environment is local. Additional remote selections supply MCP only.
 
 pub(crate) mod app_policy;
 
@@ -18,7 +17,12 @@ use ra_core::{
     context::RunContext,
     error::{Error, Result},
 };
-use ra_executor::{EnvironmentManager, ExecutorCapabilityDiscoveryCache};
+use ra_executor::{
+    EnvironmentManager, ExecutorCapabilityDiscoveryCache, ExecutorCapabilityDiscoverySnapshot,
+    LOCAL_ENVIRONMENT_ID,
+};
+use ra_filesystem::{FileSystemSandboxContext, models::PermissionProfile};
+use ra_protocol::server::protocol::SelectedCapabilityRoot;
 use ra_protocol::server::protocol::{CapabilityRootLocation, TurnEnvironmentParams};
 use ra_runtime::runner::StepExecutionObserver;
 use std::{
@@ -27,14 +31,51 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
+pub(super) fn default_thread_environments(
+    manager: &EnvironmentManager,
+    cwd: &ra_paths::AbsolutePathBuf,
+) -> Vec<TurnEnvironmentParams> {
+    let cwd = ra_paths::LegacyAppPathString::from_string(
+        ra_paths::PathUri::from_abs_path(cwd).to_string(),
+    );
+    manager
+        .default_environment_ids()
+        .into_iter()
+        .map(|environment_id| TurnEnvironmentParams {
+            environment_id,
+            cwd: cwd.clone(),
+            runtime_workspace_roots: None,
+        })
+        .collect()
+}
+
+pub(super) fn validate_selection(
+    environments: Option<&[TurnEnvironmentParams]>,
+    cwd: &Path,
+    manager: &EnvironmentManager,
+) -> anyhow::Result<()> {
+    if let Some(environments) = environments {
+        validate_local_selection(environments, cwd, manager)
+            .map_err(ra_protocol::frame::JsonRpcErrorObject::invalid_request)?;
+    } else if manager.default_environment_id() != Some(ra_executor::LOCAL_ENVIRONMENT_ID) {
+        anyhow::bail!(
+            "unsupported default environment selection: this product currently routes execution only to local"
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_local_selection(
     environments: &[TurnEnvironmentParams],
     cwd: &Path,
     manager: &EnvironmentManager,
 ) -> std::result::Result<(), String> {
     let mut ids = std::collections::HashSet::new();
+    let Some(primary) = environments.first() else {
+        return Err("unsupported empty environment selection: disabling the local execution tools is not implemented".into());
+    };
     for environment in environments {
-        let path = local_path(&environment.cwd)?;
+        let path = environment_path(&environment.cwd)?;
         if path.inferred_native_path_string().len() > 8 * 1024 {
             return Err("turn environment working directory exceeds the maximum size".into());
         }
@@ -54,14 +95,22 @@ pub(crate) fn validate_local_selection(
             ));
         }
     }
+    if primary.environment_id != ra_executor::LOCAL_ENVIRONMENT_ID {
+        return Err(format!(
+            "unsupported environment `{}`: the primary command execution environment must be local",
+            primary.environment_id
+        ));
+    }
     for environment in environments {
-        if environment.environment_id != "local" {
-            return Err(format!(
-                "unsupported environment `{}`: remote command routing and MCP environment projection are not implemented",
-                environment.environment_id
-            ));
+        if environment.environment_id != ra_executor::LOCAL_ENVIRONMENT_ID {
+            if environment.runtime_workspace_roots.is_some() {
+                return Err(
+                    "unsupported runtimeWorkspaceRoots for an additional remote environment".into(),
+                );
+            }
+            continue;
         }
-        let path = local_path(&environment.cwd)?;
+        let path = environment_path(&environment.cwd)?;
         if path
             .to_abs_path()
             .map_err(|error| error.to_string())?
@@ -74,7 +123,7 @@ pub(crate) fn validate_local_selection(
             let [root] = roots.as_slice() else {
                 return Err("unsupported runtimeWorkspaceRoots: changing execution workspace roots is not implemented".into());
             };
-            if local_path(root)?
+            if environment_path(root)?
                 .to_abs_path()
                 .map_err(|error| error.to_string())?
                 .as_path()
@@ -84,21 +133,150 @@ pub(crate) fn validate_local_selection(
             }
         }
     }
-    if environments.is_empty() {
-        return Err("unsupported empty environment selection: disabling the local execution tools is not implemented".into());
-    }
     Ok(())
 }
 
-fn local_path(
+pub(super) fn environment_path(
     value: &ra_paths::LegacyAppPathString,
 ) -> std::result::Result<ra_paths::PathUri, String> {
     if let Ok(path) = ra_paths::PathUri::parse(value.as_str()) {
         Ok(path)
     } else {
-        ra_paths::AbsolutePathBuf::from_absolute_path(value.as_str())
-            .map(|path| ra_paths::PathUri::from_abs_path(&path))
-            .map_err(|error| error.to_string())
+        value
+            .to_inferred_path_uri()
+            .ok_or_else(|| format!("invalid absolute environment path: {value}"))
+    }
+}
+
+/// One thread owns the capability cache used by both the catalog and hooks.
+pub(crate) struct ThreadCapabilityDiscovery {
+    pub(crate) manager: Arc<EnvironmentManager>,
+    cache: ExecutorCapabilityDiscoveryCache,
+    request: tokio::sync::Mutex<()>,
+    pub(crate) isolated: bool,
+}
+
+impl ThreadCapabilityDiscovery {
+    pub(crate) fn new(manager: Arc<EnvironmentManager>, isolated: bool) -> Self {
+        Self {
+            cache: ExecutorCapabilityDiscoveryCache::new(Arc::clone(&manager)),
+            manager,
+            request: tokio::sync::Mutex::new(()),
+            isolated,
+        }
+    }
+
+    pub(crate) async fn snapshot(
+        &self,
+        config: &Config,
+        environments: &[TurnEnvironmentParams],
+        selected_roots: &[SelectedCapabilityRoot],
+        permissions: &PermissionProfile,
+    ) -> Option<ExecutorCapabilityDiscoverySnapshot> {
+        let policy = permissions.file_system_sandbox_policy();
+        let restricted = environments.iter().any(|selection| {
+            let convention = if selection.environment_id == LOCAL_ENVIRONMENT_ID {
+                Some(ra_paths::PathConvention::native())
+            } else {
+                environment_path(&selection.cwd)
+                    .ok()
+                    .and_then(|path| path.infer_path_convention())
+            };
+            !policy.has_full_disk_read_access_for_convention(convention)
+        });
+        if selected_roots.is_empty()
+            || (!restricted
+                && !config
+                    .features
+                    .enabled(ra_config::Feature::ExecutorCapabilityDiscovery))
+        {
+            return None;
+        }
+        let mut sandboxes = HashMap::new();
+        let mut roots = Vec::new();
+        let mut seen = HashMap::new();
+        for root in selected_roots {
+            let CapabilityRootLocation::Environment { environment_id, .. } = &root.location;
+            if self.isolated && environment_id != LOCAL_ENVIRONMENT_ID {
+                continue;
+            }
+            let Some(selection) = environments
+                .iter()
+                .find(|env| &env.environment_id == environment_id)
+            else {
+                continue;
+            };
+            if let Some(location) = seen.get(&root.id) {
+                if location != &root.location {
+                    tracing::warn!(root_id = %root.id, "ignoring selected capability root with conflicting location");
+                }
+                continue;
+            }
+            seen.insert(root.id.clone(), root.location.clone());
+            if restricted && !sandboxes.contains_key(environment_id) {
+                let Some(sandbox) = self.sandbox(config, selection, permissions).await else {
+                    tracing::warn!(root_id = %root.id, %environment_id, "skipping capability root without a filesystem sandbox context");
+                    continue;
+                };
+                sandboxes.insert(environment_id.clone(), sandbox);
+            }
+            roots.push(root.clone());
+        }
+        if roots.is_empty() {
+            return None;
+        }
+        let _request = self.request.lock().await;
+        Some(self.cache.snapshot(&roots, &sandboxes).await)
+    }
+
+    async fn sandbox(
+        &self,
+        config: &Config,
+        selection: &TurnEnvironmentParams,
+        permissions: &PermissionProfile,
+    ) -> Option<FileSystemSandboxContext> {
+        let environment = self.manager.get_environment(&selection.environment_id)?;
+        let cwd = if environment.is_remote() {
+            environment_path(&selection.cwd).ok()?
+        } else {
+            ra_paths::PathUri::from_abs_path(&config.cwd)
+        };
+        let mut sandbox =
+            FileSystemSandboxContext::from_permission_profile(permissions.clone(), cwd);
+        let info = environment.info().await.ok()?;
+        sandbox.user_home_dir = info.user_home_dir;
+        sandbox.temporary_directories = info.temporary_directories;
+        sandbox.windows_sandbox_selection = if environment.is_remote() {
+            if !info.capabilities.capability_discovery_sandbox {
+                return None;
+            }
+            match sandbox.cwd.infer_path_convention() {
+                Some(ra_paths::PathConvention::Windows) if info.capabilities.windows_mxc => {
+                    ra_filesystem::WindowsSandboxSelection::Mxc
+                }
+                Some(ra_paths::PathConvention::Posix) => {
+                    ra_filesystem::WindowsSandboxSelection::Disabled
+                }
+                _ => return None,
+            }
+        } else {
+            match config.effective_local_windows_sandbox_type() {
+                ra_filesystem::sandbox::SandboxType::WindowsMxc => {
+                    ra_filesystem::WindowsSandboxSelection::Mxc
+                }
+                ra_filesystem::sandbox::SandboxType::WindowsRestrictedToken => {
+                    if config.permissions.windows_sandbox_mode
+                        == Some(ra_config::types::WindowsSandboxModeToml::Elevated)
+                    {
+                        ra_filesystem::WindowsSandboxSelection::Elevated
+                    } else {
+                        ra_filesystem::WindowsSandboxSelection::RestrictedToken
+                    }
+                }
+                _ => ra_filesystem::WindowsSandboxSelection::Disabled,
+            }
+        };
+        Some(sandbox)
     }
 }
 
@@ -110,9 +288,7 @@ struct ExecutingStep {
 
 pub(crate) struct ThreadExecutorHooks {
     runtime: std::sync::Weak<ProductHookRuntime>,
-    cache: Arc<ExecutorCapabilityDiscoveryCache>,
-    manager: Arc<EnvironmentManager>,
-    environment: Arc<ra_executor::Environment>,
+    discovery: Arc<ThreadCapabilityDiscovery>,
     config: Arc<Config>,
     mcp: Option<Arc<crate::mcp::CodingMcpRuntime>>,
     steps: Mutex<HashMap<(String, String), Arc<ExecutingStep>>>,
@@ -145,35 +321,29 @@ impl ThreadExecutorHooks {
         config: &Config,
         host: &crate::host::CodingHost,
         runtime: &Arc<ProductHookRuntime>,
-        manager: Arc<EnvironmentManager>,
-        environments: Option<&[TurnEnvironmentParams]>,
-    ) -> anyhow::Result<Arc<Self>> {
-        if let Some(environments) = environments {
-            validate_local_selection(environments, host.workspace_root(), &manager)
-                .map_err(ra_protocol::frame::JsonRpcErrorObject::invalid_request)?;
-        }
-        if environments.is_none()
-            && manager.default_environment_id() != Some(ra_executor::LOCAL_ENVIRONMENT_ID)
-        {
-            anyhow::bail!(
-                "unsupported default environment selection: this product currently routes execution only to local"
-            );
-        }
-        Ok(Arc::new(Self {
+        discovery: Arc<ThreadCapabilityDiscovery>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
             runtime: Arc::downgrade(runtime),
-            environment: manager
-                .try_local_environment()
-                .ok_or_else(|| anyhow::anyhow!("local environment is unavailable"))?,
-            cache: Arc::new(ExecutorCapabilityDiscoveryCache::new(Arc::clone(&manager))),
-            manager,
+            discovery,
             config: Arc::new(config.clone()),
             mcp: host.mcp_runtime().cloned(),
             steps: Mutex::new(HashMap::new()),
-        }))
+        })
     }
 
     pub(crate) fn manager(&self) -> Arc<EnvironmentManager> {
-        Arc::clone(&self.manager)
+        Arc::clone(&self.discovery.manager)
+    }
+
+    pub(crate) fn default_environments(&self) -> Vec<TurnEnvironmentParams> {
+        default_thread_environments(&self.discovery.manager, &self.config.cwd)
+    }
+
+    pub(crate) fn mcp_runtime(&self) -> Option<Arc<dyn ra_protocol::server::McpRuntimeControl>> {
+        self.mcp
+            .clone()
+            .map(|runtime| runtime as Arc<dyn ra_protocol::server::McpRuntimeControl>)
     }
 
     /// The executor hooks of a spawned agent whose hooks are `runtime`: the same environments,
@@ -182,44 +352,11 @@ impl ThreadExecutorHooks {
     pub(crate) fn for_runtime(&self, runtime: &Arc<ProductHookRuntime>) -> Arc<Self> {
         Arc::new(Self {
             runtime: Arc::downgrade(runtime),
-            cache: Arc::clone(&self.cache),
-            manager: Arc::clone(&self.manager),
-            environment: Arc::clone(&self.environment),
+            discovery: Arc::clone(&self.discovery),
             config: Arc::clone(&self.config),
             mcp: self.mcp.clone(),
             steps: Mutex::new(HashMap::new()),
         })
-    }
-
-    async fn discovery_sandbox(
-        &self,
-        settings: &CodingThreadSettings,
-    ) -> Result<ra_filesystem::FileSystemSandboxContext> {
-        let mut sandbox = settings.discovery_sandbox()?;
-        let info = self
-            .environment
-            .info()
-            .await
-            .map_err(|error| Error::config(error.to_string()))?;
-        sandbox.user_home_dir = info.user_home_dir;
-        sandbox.temporary_directories = info.temporary_directories;
-        sandbox.windows_sandbox_selection = match self.config.effective_local_windows_sandbox_type()
-        {
-            ra_filesystem::sandbox::SandboxType::WindowsMxc => {
-                ra_filesystem::WindowsSandboxSelection::Mxc
-            }
-            ra_filesystem::sandbox::SandboxType::WindowsRestrictedToken => {
-                if self.config.permissions.windows_sandbox_mode
-                    == Some(ra_config::types::WindowsSandboxModeToml::Elevated)
-                {
-                    ra_filesystem::WindowsSandboxSelection::Elevated
-                } else {
-                    ra_filesystem::WindowsSandboxSelection::RestrictedToken
-                }
-            }
-            _ => ra_filesystem::WindowsSandboxSelection::Disabled,
-        };
-        Ok(sandbox)
     }
 
     pub(crate) fn close(&self) {
@@ -243,45 +380,15 @@ impl StepExecutionObserver for ThreadExecutorHooks {
         let Some(settings) = run.app_context::<CodingThreadSettings>() else {
             return Err(Error::config("executor step has no product settings"));
         };
-        let sandbox = self.discovery_sandbox(settings).await?;
-        let restricted = !sandbox
-            .permissions
-            .file_system_sandbox_policy()
-            .has_full_disk_read_access();
-        let mut roots = Vec::new();
-        let mut seen = HashMap::new();
-        for root in &settings.selected_capability_roots {
-            let CapabilityRootLocation::Environment { environment_id, .. } = &root.location;
-            if !settings
-                .environments
-                .iter()
-                .any(|environment| &environment.environment_id == environment_id)
-            {
-                tracing::warn!(root_id = %root.id, %environment_id, "ignoring capability root without a captured turn environment");
-                continue;
-            }
-            if let Some(location) = seen.get(&root.id) {
-                if location != &root.location {
-                    tracing::warn!(root_id = %root.id, "ignoring selected capability root with conflicting location");
-                }
-                continue;
-            }
-            seen.insert(root.id.clone(), root.location.clone());
-            roots.push(root.clone());
-        }
-        let sources = if !roots.is_empty()
-            && (restricted
-                || self
-                    .config
-                    .features
-                    .enabled(ra_config::Feature::ExecutorCapabilityDiscovery))
-        {
-            let sandboxes = if restricted {
-                HashMap::from([("local".to_owned(), sandbox)])
-            } else {
-                HashMap::new()
-            };
-            let snapshot = cancel.run(self.cache.snapshot(&roots, &sandboxes)).await?;
+        let snapshot = cancel
+            .run(self.discovery.snapshot(
+                &self.config,
+                &settings.environments,
+                &settings.selected_capability_roots,
+                settings.discovery_permissions(),
+            ))
+            .await?;
+        let sources = if let Some(snapshot) = snapshot {
             let infos = match &self.mcp {
                 Some(mcp) => cancel.run(mcp.hook_tool_infos(run)).await??,
                 None => Vec::new(),

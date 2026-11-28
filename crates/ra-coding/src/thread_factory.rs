@@ -209,7 +209,7 @@ impl CodingThreadFactory {
                 host,
                 request.thread_id().clone(),
                 generation,
-                request.policy().environments(),
+                Some((request.policy(), request.session_source())),
                 hook_role(request),
             ))
             .await
@@ -369,8 +369,8 @@ impl ThreadFactory for CodingThreadFactory {
         {
             prepared = prepared.with_multi_agent_version(version);
         }
-        if let Some(hooks) = hooks {
-            prepared = prepared.with_product_runtime(hooks);
+        if let Some(runtime) = thread_product_runtime(hooks, &host) {
+            prepared = prepared.with_product_runtime(runtime);
         }
         Ok(if self.product_config.is_some() {
             prepared.with_applied_policy()
@@ -378,6 +378,31 @@ impl ThreadFactory for CodingThreadFactory {
             prepared
         })
     }
+}
+
+fn thread_product_runtime(
+    hooks: Option<Arc<CodingThreadHooks>>,
+    host: &CodingHost,
+) -> Option<Arc<dyn ra_protocol::server::ThreadProductRuntime>> {
+    if let Some(hooks) = hooks {
+        return Some(hooks);
+    }
+    let runtime = Arc::clone(host.mcp_runtime()?);
+    Some(Arc::new(SharedThreadMcpRuntime(runtime)))
+}
+
+/// An embedded host owns the lifetime of its shared runtime.
+struct SharedThreadMcpRuntime(Arc<crate::mcp::CodingMcpRuntime>);
+
+#[async_trait::async_trait]
+impl ra_protocol::server::ThreadProductRuntime for SharedThreadMcpRuntime {
+    fn bind_thread(&self, _binding: ra_protocol::server::ThreadProductBinding) {}
+
+    fn mcp_runtime(&self) -> Option<Arc<dyn ra_protocol::server::McpRuntimeControl>> {
+        Some(self.0.clone())
+    }
+
+    async fn close(&self) {}
 }
 
 /// Keeps typed request validation failures for the server without changing framework error kinds.

@@ -110,8 +110,7 @@ impl CodingThreadHooks {
         config: &Config,
         host: &CodingHost,
         thread_id: SessionId,
-        manager: Arc<ra_executor::EnvironmentManager>,
-        environments: Option<&[ra_protocol::server::protocol::TurnEnvironmentParams]>,
+        discovery: Arc<crate::thread_environments::ThreadCapabilityDiscovery>,
         role: crate::hooks::HookThreadRole,
     ) -> anyhow::Result<Self> {
         let hooks_config =
@@ -138,12 +137,8 @@ impl CodingThreadHooks {
         )?;
         runtime.set_feedback_policy(config);
         let executor = crate::thread_environments::ThreadExecutorHooks::build(
-            config,
-            host,
-            &runtime,
-            manager,
-            environments,
-        )?;
+            config, host, &runtime, discovery,
+        );
         runtime.set_executor_hook_sources(executor.clone());
         let startup_warnings = Mutex::new(runtime.startup_warnings());
         Ok(Self {
@@ -161,26 +156,70 @@ impl CodingThreadHooks {
         host: &mut CodingHost,
         thread_id: SessionId,
         generation: ThreadConfigGeneration,
-        environments: Option<&[ra_protocol::server::protocol::TurnEnvironmentParams]>,
+        policy: Option<(
+            &ra_protocol::server::protocol::ThreadPolicyOverrides,
+            &ra_protocol::server::SessionSource,
+        )>,
         role: crate::hooks::HookThreadRole,
     ) -> anyhow::Result<Self> {
+        use crate::thread_executor_mcp::{ExecutorMcpSelection, ThreadMcpDiscovery};
+        use ra_protocol::server::{InternalSessionSource, SessionSource};
+
         let manager = crate::thread_environments::ThreadExecutorHooks::prepare_manager(
             &config,
             builder.ignores_user_config(),
         )
         .await?;
+        let environments = policy.and_then(|(policy, _)| policy.environments());
+        crate::thread_environments::validate_selection(
+            environments,
+            host.workspace_root(),
+            &manager,
+        )?;
         let plugins = host.plugin_services().cloned();
+        let isolated = matches!(
+            policy.map(|(_, source)| source),
+            Some(SessionSource::Internal(InternalSessionSource::Guardian))
+        );
+        let discovery = Arc::new(crate::thread_environments::ThreadCapabilityDiscovery::new(
+            Arc::clone(&manager),
+            isolated,
+        ));
+        let executor_mcp = (host.mcp_runtime().is_none() && plugins.is_some()).then(|| {
+            let default_environments;
+            let environments = if let Some(environments) = environments {
+                environments
+            } else {
+                default_environments =
+                    crate::thread_environments::default_thread_environments(&manager, &config.cwd);
+                &default_environments
+            };
+            (
+                ThreadMcpDiscovery::new(Arc::clone(&discovery)),
+                ExecutorMcpSelection::new(
+                    environments,
+                    policy
+                        .and_then(|(policy, _)| policy.selected_capability_roots())
+                        .unwrap_or_default(),
+                    config.permissions.permission_profile().clone(),
+                ),
+            )
+        });
         let mcp = match &plugins {
             Some(plugins) if host.mcp_runtime().is_none() => {
-                let mcp =
-                    ThreadConfigRefresh::build_mcp(&config, plugins, Some(Arc::clone(&manager)))
-                        .await?;
+                let mcp = ThreadConfigRefresh::build_mcp(
+                    &config,
+                    plugins,
+                    Some(Arc::clone(&manager)),
+                    executor_mcp.as_ref(),
+                )
+                .await?;
                 *host = host.clone().with_mcp_runtime(Arc::clone(&mcp));
                 Some(mcp)
             }
             _ => None,
         };
-        let hooks = Self::build(&config, host, thread_id, manager, environments, role).await?;
+        let hooks = Self::build(&config, host, thread_id, discovery, role).await?;
         if let Some(plugins) = plugins {
             let refresh = Arc::new(ThreadConfigRefresh::new(
                 config,
@@ -189,6 +228,7 @@ impl CodingThreadHooks {
                 plugins,
                 Arc::clone(&hooks.runtime),
                 mcp,
+                executor_mcp,
             ));
             hooks.bind_refresh(Arc::clone(&refresh));
             host.bind_thread_config(refresh);
@@ -230,7 +270,9 @@ impl CodingThreadHooks {
             .and_then(|value| value.downcast_ref::<crate::thread_settings::CodingThreadSettings>())
             .cloned()
         {
+            settings.environments = self.executor.default_environments();
             settings.executor_environments = Some(self.executor.manager());
+            settings.thread_config_refresh = self.refresh.get().map(Arc::downgrade);
             settings.tool_hook_results = Some(self.runtime.tool_hook_results());
             config = config.with_app_context(Arc::new(settings));
         }
@@ -258,12 +300,17 @@ impl CodingThreadHooks {
         host: &CodingHost,
         thread_id: SessionId,
     ) -> anyhow::Result<Self> {
+        use crate::thread_environments::{
+            ThreadCapabilityDiscovery, ThreadExecutorHooks, validate_selection,
+        };
+
+        let manager = ThreadExecutorHooks::prepare_manager(config, false).await?;
+        validate_selection(None, host.workspace_root(), &manager)?;
         Self::build(
             config,
             host,
             thread_id,
-            crate::thread_environments::ThreadExecutorHooks::prepare_manager(config, false).await?,
-            None,
+            Arc::new(ThreadCapabilityDiscovery::new(manager, false)),
             crate::hooks::HookThreadRole::Root,
         )
         .await
@@ -387,6 +434,10 @@ impl ThreadProductRuntime for CodingThreadHooks {
         if let Some(refresh) = self.refresh.get() {
             refresh.bind_thread(Some(binding.thread_id().clone()));
         }
+    }
+
+    fn mcp_runtime(&self) -> Option<Arc<dyn ra_protocol::server::McpRuntimeControl>> {
+        self.executor.mcp_runtime()
     }
 
     async fn activate_turn(&self) {

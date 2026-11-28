@@ -8,6 +8,8 @@
 //! separate port from [`super::ThreadSettingsAdapter`]: one applies settings, this one runs
 //! product machinery for the thread's life.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use ra_core::session::SessionId;
 use ra_runtime::thread::ThreadEvent;
@@ -60,6 +62,11 @@ impl ThreadProductBinding {
 pub trait ThreadProductRuntime: Send + Sync + 'static {
     /// Called once, after the thread is built and before anything can start a turn on it.
     fn bind_thread(&self, binding: ThreadProductBinding);
+
+    /// Returns the MCP control owned by this thread, if its product supplies one.
+    fn mcp_runtime(&self) -> Option<Arc<dyn super::McpRuntimeControl>> {
+        None
+    }
 
     /// Reconciles product sources before each turn submission, including submissions without
     /// settings overrides.

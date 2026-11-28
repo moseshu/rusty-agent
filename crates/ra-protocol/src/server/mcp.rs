@@ -121,11 +121,6 @@ pub(crate) fn prepare_list(
     control: &dyn McpRuntimeControl,
     params: ListMcpServerStatusParams,
 ) -> Result<BoxFuture<'static, ListMcpServerStatusResponse>, JsonRpcErrorObject> {
-    if params.thread_id.is_some() {
-        return Err(JsonRpcErrorObject::invalid_request(
-            "mcpServerStatus/list.threadId is not supported by the shared host runtime",
-        ));
-    }
     let mut statuses = control.get_mcp_status();
     statuses.sort_by(|a, b| a.name().cmp(b.name()));
     statuses.retain(|status| {

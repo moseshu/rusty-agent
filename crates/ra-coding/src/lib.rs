@@ -161,3 +161,4 @@ pub mod additional_permissions_test_api {
 }
 
 mod thread_environments;
+mod thread_executor_mcp;
