@@ -73,10 +73,19 @@ pub fn product_mcp_servers(
     local_process_cwd: &Path,
     http_client_factory: &ra_http::HttpClientFactory,
 ) -> ProductMcpServers {
+    product_mcp_servers_with_owner(catalog, local_process_cwd, http_client_factory, None)
+}
+
+pub(crate) fn product_mcp_servers_with_owner(
+    catalog: &ResolvedMcpCatalog,
+    local_process_cwd: &Path,
+    http_client_factory: &ra_http::HttpClientFactory,
+    owner: Option<&Arc<super::ElicitationOwner>>,
+) -> ProductMcpServers {
     let mut servers = Vec::new();
     let mut unavailable = Vec::new();
     for (name, server) in catalog.servers() {
-        match product_mcp_server(name, server, local_process_cwd, http_client_factory) {
+        match product_mcp_server(name, server, local_process_cwd, http_client_factory, owner) {
             Ok(config) => servers.push(config),
             Err(error) => unavailable.push((name.to_owned(), error.to_string())),
         }
@@ -92,6 +101,7 @@ fn product_mcp_server(
     server: &ResolvedMcpServer,
     local_process_cwd: &Path,
     http_client_factory: &ra_http::HttpClientFactory,
+    owner: Option<&Arc<super::ElicitationOwner>>,
 ) -> Result<McpServerConfig> {
     let config = server.config();
     if !config.is_local_environment() {
@@ -121,6 +131,10 @@ fn product_mcp_server(
         .with_tool_timeout(tool_timeout)
         .with_require_approval(approval_policy(config));
     let binding_options = options.clone();
+    let options = match owner {
+        Some(owner) => options.with_elicitation(owner.sender(name)),
+        None => options,
+    };
     let runtime_server: Arc<dyn super::McpRuntimeServer> = match &config.transport {
         McpServerTransportConfig::Stdio {
             command,

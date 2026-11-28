@@ -4,9 +4,11 @@
 use async_trait::async_trait;
 use ra_coding::{
     CodingHost,
+    config::ConfigBuilder,
     mcp::CodingMcpRuntime,
     plugins::{ConsumerBinding, PluginConfigManager, PluginServices},
     skills::HostSkillsService,
+    thread_factory::CodingThreadFactory,
     thread_settings::CodingThreadSettingsAdapter,
 };
 use ra_config::{
@@ -113,12 +115,13 @@ impl ModelResolver for Models {
 }
 
 struct Harness {
+    thread_id: String,
     script: Arc<Script>,
     home: tempfile::TempDir,
     runtime: Arc<CodingMcpRuntime>,
     events: mpsc::Sender<TransportEvent>,
     messages: mpsc::Receiver<QueuedOutgoingMessage>,
-    _binding: ConsumerBinding,
+    _binding: Option<ConsumerBinding>,
     _services: Arc<PluginServices>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -130,10 +133,31 @@ impl Harness {
         sandbox: SandboxPolicy,
         calls: usize,
     ) -> Self {
+        Self::start_with_config(
+            mode,
+            elicitation,
+            approval,
+            sandbox,
+            calls,
+            "--policy-fixture",
+            "",
+        )
+        .await
+    }
+
+    async fn start_with_config(
+        mode: &str,
+        elicitation: bool,
+        approval: AskForApproval,
+        sandbox: SandboxPolicy,
+        calls: usize,
+        fixture_arg: &str,
+        mcp_config: &str,
+    ) -> Self {
         let home = tempfile::tempdir().unwrap();
         let absolute = AbsolutePathBuf::from_absolute_path(home.path()).unwrap();
         std::fs::write(home.path().join("config.toml"), format!(
-            "[features]\ntool_call_mcp_elicitation = {elicitation}\n[skills.bundled]\nenabled = false\n[mcp_servers.docs]\ncommand = {}\nargs = [\"--policy-fixture\"]\ndefault_tools_approval_mode = \"{mode}\"\n",
+            "[features]\ntool_call_mcp_elicitation = {elicitation}\nnon_prefixed_mcp_tool_names = true\n[skills.bundled]\nenabled = false\n[mcp_servers.docs]\ncommand = {}\nargs = [\"{fixture_arg}\"]\ndefault_tools_approval_mode = \"{mode}\"\n{mcp_config}",
             toml::Value::String(FIXTURE.into())
         )).unwrap();
         let services = PluginServices::new(
@@ -148,16 +172,22 @@ impl Harness {
             Arc::new(HostSkillsService::new(absolute.clone(), false)),
         );
         let runtime = CodingMcpRuntime::new(vec![], McpDiscoveryOptions::new()).unwrap();
-        let binding = services.bind_mcp_runtime(&runtime, absolute);
-        assert_eq!(
-            binding
-                .wait_for(services.generation())
-                .await
-                .unwrap()
-                .error(),
+        let thread_owned = fixture_arg.starts_with("--elicitation=");
+        let binding = if thread_owned {
             None
-        );
-        runtime.connect_all().await.unwrap();
+        } else {
+            let binding = services.bind_mcp_runtime(&runtime, absolute);
+            assert_eq!(
+                binding
+                    .wait_for(services.generation())
+                    .await
+                    .unwrap()
+                    .error(),
+                None
+            );
+            runtime.connect_all().await.unwrap();
+            Some(binding)
+        };
         let host = CodingHost::open(home.path())
             .unwrap()
             .with_mcp_runtime(runtime.clone());
@@ -184,21 +214,40 @@ impl Harness {
         )]));
         let script = Arc::new(Script::new(responses));
         let adapter = CodingThreadSettingsAdapter::new(home.path(), sandbox).unwrap();
-        let config = adapter
-            .prepare(
-                &adapter.initialize(host.build_run_config()),
-                &ThreadPolicyOverrides::new().with_approval_policy(approval),
-            )
-            .unwrap();
-        let thread = AgentThread::builder(
-            SessionId::new("mcp-approval"),
-            AgentBinding::direct(agent),
-            Arc::new(Models(script.clone())),
-        )
-        .with_config(config)
-        .with_services(host.build_tool_services())
-        .build();
         let server = AppServer::new(home.path()).unwrap();
+        let full_access_form = fixture_arg == "--elicitation=full-access-form";
+        let (server, thread) = if thread_owned {
+            let product_host = CodingHost::open(home.path())
+                .unwrap()
+                .with_plugin_skills(services.clone());
+            let factory = CodingThreadFactory::new(
+                product_host,
+                Arc::new(Models(script.clone())),
+                adapter.clone(),
+            )
+            .with_product_config(
+                ConfigBuilder::default()
+                    .codex_home(home.path().to_path_buf())
+                    .loader_overrides(LoaderOverrides::without_managed_config_for_tests()),
+            );
+            (server.with_thread_factory(Arc::new(factory)), None)
+        } else {
+            let config = adapter
+                .prepare(
+                    &adapter.initialize(host.build_run_config()),
+                    &ThreadPolicyOverrides::new().with_approval_policy(approval),
+                )
+                .unwrap();
+            let thread = AgentThread::builder(
+                SessionId::new("mcp-approval"),
+                AgentBinding::direct(agent),
+                Arc::new(Models(script.clone())),
+            )
+            .with_config(config)
+            .with_services(host.build_tool_services())
+            .build();
+            (server, Some(thread))
+        };
         let loader = ThreadLoader::new(&server);
         let (events, incoming) = mpsc::channel(128);
         let task = tokio::spawn(server.run(incoming));
@@ -213,6 +262,7 @@ impl Harness {
             .await
             .unwrap();
         let mut harness = Self {
+            thread_id: "mcp-approval".into(),
             script,
             home,
             runtime,
@@ -222,16 +272,63 @@ impl Harness {
             _services: services,
             task,
         };
-        harness.send(JsonRpcRequest::new(1, "initialize").with_params(json!({"clientInfo":{"name":"test", "version":"1"}, "capabilities":{"experimentalApi":true}}))).await;
+        let mut capabilities = json!({"experimentalApi":true});
+        if full_access_form {
+            capabilities["extensions"] = json!({"openai/standard-form-input":{}});
+        }
+        harness
+            .send(JsonRpcRequest::new(1, "initialize").with_params(json!({
+                "clientInfo":{"name":"test","version":"1"},
+                "capabilities":capabilities
+            })))
+            .await;
         harness
             .until(|value| value["id"] == 1 && value.get("method").is_none())
             .await;
         harness.send(JsonRpcNotification::new("initialized")).await;
-        loader
-            .load_with_adapter(thread, &[ConnectionId::new(1)], Some(Arc::new(adapter)))
-            .await;
+        if let Some(thread) = thread {
+            loader
+                .load_with_adapter(thread, &[ConnectionId::new(1)], Some(Arc::new(adapter)))
+                .await;
+        } else {
+            harness.send(JsonRpcRequest::new(10, "thread/start").with_params(json!({
+                "ephemeral":true,"threadSource":"user","approvalPolicy":approval,"sandbox":"danger-full-access"
+            }))).await;
+            let started = harness
+                .until(|value| value["id"] == 10 && value.get("method").is_none())
+                .await;
+            harness.thread_id = started["result"]["thread"]["id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{started}"))
+                .into();
+        }
         harness
     }
+    async fn start_server_elicitation(scenario: &str, approval: AskForApproval) -> Self {
+        Self::start_with_config(
+            "approve",
+            false,
+            approval,
+            SandboxPolicy::DangerFullAccess,
+            1,
+            &format!("--elicitation={scenario}"),
+            if scenario == "legacy-form" {
+                "tool_timeout_sec = 1\n"
+            } else {
+                ""
+            },
+        )
+        .await
+    }
+
+    async fn start_turn(&self) {
+        self.send(JsonRpcRequest::new(2, "turn/start").with_params(json!({
+            "threadId":self.thread_id,
+            "input":[{"type":"text","text":"run","text_elements":[]}]
+        })))
+        .await;
+    }
+
     async fn send(&self, message: impl Into<JsonRpcMessage>) {
         self.events
             .send(TransportEvent::IncomingMessage {
@@ -257,7 +354,7 @@ impl Harness {
         }
     }
     async fn run(&mut self, mut answer: impl FnMut(usize, &Value) -> Value) -> (usize, Value) {
-        self.send(JsonRpcRequest::new(2, "turn/start").with_params(json!({"threadId":"mcp-approval", "input":[{"type":"text", "text":"run", "text_elements":[]}]}))).await;
+        self.start_turn().await;
         let mut count = 0;
         let mut status = Value::Null;
         loop {
@@ -818,4 +915,259 @@ async fn client_errors_skip_calls_with_source_reasons() {
         assert_eq!(harness.count().await, 0);
         harness.stop().await;
     }
+}
+
+#[tokio::test]
+async fn server_elicitation_round_trips_legacy_form_and_pauses_tool_deadline() {
+    let mut harness =
+        Harness::start_server_elicitation("legacy-form", AskForApproval::OnRequest).await;
+    harness.start_turn().await;
+    let turn = harness
+        .until(|value| value["method"] == "turn/started")
+        .await;
+    let request = harness
+        .until(|value| value["method"] == "mcpServer/elicitation/request")
+        .await;
+    assert_eq!(
+        request["params"],
+        json!({
+            "threadId":harness.thread_id,"turnId":turn["params"]["turn"]["id"],
+            "serverName":"docs","mode":"form","message":"Confirm the default values",
+            "_meta":{"fixture":"request"},
+            "requestedSchema":{"type":"object","properties":{
+                "name":{"type":"string","default":"John Doe"},
+                "confirmed":{"type":"boolean","default":true}
+            },"required":["confirmed"]}
+        })
+    );
+    tokio::time::sleep(Duration::from_millis(1250)).await;
+    let answer =
+        json!({"action":"accept","content":{"confirmed":true},"_meta":{"fixture":"response"}});
+    let id: RequestId = serde_json::from_value(request["id"].clone()).unwrap();
+    harness.send(JsonRpcResponse::new(id, answer.clone())).await;
+    let resolved = harness
+        .until(|value| value["method"] == "serverRequest/resolved")
+        .await;
+    assert_eq!(resolved["params"]["requestId"], request["id"]);
+    harness
+        .until(|value| value["method"] == "turn/completed")
+        .await;
+    assert_eq!(server_elicitation_output(&harness), answer);
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn server_elicitation_url_cancel_only_cancels_the_interaction() {
+    let mut harness = Harness::start_server_elicitation("url", AskForApproval::OnRequest).await;
+    let (asked, outcome) = harness
+        .run(|_, request| {
+            assert_eq!(request["params"]["mode"], "url");
+            assert_eq!(request["params"]["url"], "https://example.invalid/form");
+            assert_eq!(request["params"]["elicitationId"], "fixture-url");
+            json!({"action":"cancel", "content":null, "_meta":null})
+        })
+        .await;
+    assert_eq!(asked, 1);
+    assert_eq!(outcome["turn"]["status"], "completed");
+    assert_eq!(
+        server_elicitation_output(&harness),
+        json!({"action":"cancel"})
+    );
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn server_elicitation_applies_never_and_full_access_confirmation() {
+    for (scenario, expected) in [
+        ("url", json!({"action":"decline"})),
+        ("empty", json!({"action":"accept","content":{}})),
+    ] {
+        let mut harness = Harness::start_server_elicitation(scenario, AskForApproval::Never).await;
+        let (asked, outcome) = harness.run(|_, _| panic!("unexpected prompt")).await;
+        assert_eq!(asked, 0);
+        assert_eq!(outcome["turn"]["status"], "completed");
+        assert_eq!(server_elicitation_output(&harness), expected);
+        harness.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn server_elicitation_withdraws_the_pending_request_when_the_server_cancels() {
+    let mut harness =
+        Harness::start_server_elicitation("server-cancel", AskForApproval::OnRequest).await;
+    harness.start_turn().await;
+    let request = harness
+        .until(|value| value["method"] == "mcpServer/elicitation/request")
+        .await;
+    let resolved = harness
+        .until(|value| value["method"] == "serverRequest/resolved")
+        .await;
+    assert_eq!(resolved["params"]["requestId"], request["id"]);
+    let id: RequestId = serde_json::from_value(request["id"].clone()).unwrap();
+    harness
+        .send(JsonRpcResponse::new(
+            id,
+            json!({"action":"accept","content":{"confirmed":true}}),
+        ))
+        .await;
+    std::fs::write(harness.home.path().join("release-elicitation-tool"), "").unwrap();
+    harness
+        .until(|value| value["method"] == "turn/completed")
+        .await;
+    assert_eq!(
+        harness.script.last_output("call-0").as_deref(),
+        Some("withdrawn")
+    );
+    harness.stop().await;
+}
+
+fn server_elicitation_output(harness: &Harness) -> Value {
+    let output = harness.script.last_output("call-0").unwrap();
+    serde_json::from_str(&output).unwrap_or_else(|error| panic!("{error}: {output}"))
+}
+
+#[tokio::test]
+async fn turn_interrupt_withdraws_a_server_elicitation() {
+    let mut harness = Harness::start_server_elicitation("form", AskForApproval::OnRequest).await;
+    harness.start_turn().await;
+    let request = harness
+        .until(|value| value["method"] == "mcpServer/elicitation/request")
+        .await;
+    harness
+        .send(JsonRpcRequest::new(3, "turn/interrupt").with_params(json!({
+            "threadId":harness.thread_id, "turnId":request["params"]["turnId"]
+        })))
+        .await;
+    let mut resolved = false;
+    let mut completed = false;
+    while !resolved || !completed {
+        let event = harness.next().await;
+        match event["method"].as_str() {
+            Some("serverRequest/resolved") => {
+                assert_eq!(event["params"]["requestId"], request["id"]);
+                resolved = true;
+            }
+            Some("turn/completed") => {
+                assert_eq!(event["params"]["turn"]["status"], "interrupted");
+                completed = true;
+            }
+            _ => {}
+        }
+    }
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn user_thread_with_standard_form_capability_can_prompt_in_full_access() {
+    let mut harness =
+        Harness::start_server_elicitation("full-access-form", AskForApproval::Never).await;
+    let (asked, outcome) = harness
+        .run(|_, request| {
+            assert_eq!(request["params"]["mode"], "form");
+            assert_eq!(
+                request["params"]["requestedSchema"]["required"],
+                json!(["confirmed"])
+            );
+            json!({"action":"accept","content":{"confirmed":true}})
+        })
+        .await;
+    assert_eq!(asked, 1);
+    assert_eq!(outcome["turn"]["status"], "completed");
+    assert_eq!(
+        server_elicitation_output(&harness),
+        json!({"action":"accept","content":{"confirmed":true}})
+    );
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn server_elicitation_routes_to_the_owning_thread_between_turns() {
+    let mut harness = Harness::start_server_elicitation("idle", AskForApproval::OnRequest).await;
+    let (asked, outcome) = harness
+        .run(|_, _| panic!("unexpected prompt during the tool call"))
+        .await;
+    assert_eq!(asked, 0);
+    assert_eq!(outcome["turn"]["status"], "completed");
+
+    std::fs::write(harness.home.path().join("request-idle-elicitation"), "").unwrap();
+    let request = harness
+        .until(|message| message["method"] == "mcpServer/elicitation/request")
+        .await;
+    assert_eq!(request["params"]["threadId"], harness.thread_id);
+    assert!(request["params"]["turnId"].is_null());
+    assert_eq!(request["params"]["message"], "Input while idle");
+    let id: RequestId = serde_json::from_value(request["id"].clone()).unwrap();
+    let answer = json!({"action":"accept","content":{}});
+    harness.send(JsonRpcResponse::new(id, answer.clone())).await;
+    let result = harness.home.path().join("idle-elicitation-answer");
+    let written = tokio::time::timeout(PATIENCE, async {
+        loop {
+            if let Ok(contents) = tokio::fs::read_to_string(&result).await
+                && let Ok(value) = serde_json::from_str::<Value>(&contents)
+            {
+                break value;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(written, answer);
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn legacy_stdio_elicitation_keeps_calls_concurrent_and_pauses_both_deadlines() {
+    use ra_mcp::{
+        client::{
+            ElicitationResponse, McpClient, McpClientOptions, SendElicitation,
+            stdio::McpStdioParams,
+        },
+        rmcp::model::ElicitationAction,
+    };
+
+    let prompted = Arc::new(tokio::sync::Notify::new());
+    let answer = Arc::new(tokio::sync::Notify::new());
+    let send: SendElicitation = {
+        let prompted = Arc::clone(&prompted);
+        let answer = Arc::clone(&answer);
+        Arc::new(move |_| {
+            let prompted = Arc::clone(&prompted);
+            let answer = Arc::clone(&answer);
+            Box::pin(async move {
+                prompted.notify_one();
+                answer.notified().await;
+                ElicitationResponse::new(ElicitationAction::Accept)
+            })
+        })
+    };
+    let client = McpClient::connect_stdio(
+        "parallel",
+        McpStdioParams::new(FIXTURE).with_args(["--elicitation=parallel".into()]),
+        McpClientOptions::default()
+            .with_tool_timeout(Duration::from_secs(1))
+            .with_elicitation(send),
+    )
+    .await
+    .unwrap();
+    let (first, second, ()) = tokio::join!(
+        client.call_tool("record", None, None),
+        client.call_tool("record", None, None),
+        async {
+            // The server only sends the prompt after both tools/call requests arrive.
+            tokio::time::timeout(Duration::from_secs(1), prompted.notified())
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(1250)).await;
+            answer.notify_one();
+        },
+    );
+    for result in [first, second] {
+        let result = result.unwrap();
+        assert_eq!(
+            result.content[0].as_text().unwrap().text,
+            r#"{"action":"accept"}"#
+        );
+    }
+    client.cleanup().await.unwrap();
 }

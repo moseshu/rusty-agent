@@ -83,11 +83,11 @@ pub(crate) struct ConnectionSessionState {
 
 /// What a connection declared in its `initialize`: Codex's `InitializedConnectionSessionState`.
 ///
-/// Codex also keeps whether the client takes attestation requests and its MCP extensions; the
-/// first belongs to its account machinery, the second comes with the MCP methods.
+/// The standard MCP form capability is captured when a user thread is loaded.
 #[derive(Debug)]
 struct InitializedConnectionSessionState {
     experimental_api_enabled: bool,
+    standard_form_input: bool,
     opted_out_notification_methods: HashSet<String>,
     // Codex hands the client's name and version to the thread methods, which are not ported yet.
     #[allow(dead_code)]
@@ -218,8 +218,9 @@ impl MessageProcessor {
             .unwrap_or_else(PoisonError::into_inner) = Some(factory);
     }
 
-    fn thread_method_context(&self) -> ThreadMethodContext<'_> {
+    fn thread_method_context(&self, standard_form_input: bool) -> ThreadMethodContext<'_> {
         ThreadMethodContext {
+            standard_form_input,
             history: &self.history,
             factory: self
                 .thread_factory
@@ -362,8 +363,10 @@ impl MessageProcessor {
         // sharing a thread may see it differently, and that it may become a choice the first
         // connection makes for the whole server; it is per connection there as here.
         let (client_info, capabilities) = params.into_parts();
+        let capabilities = capabilities.unwrap_or_default();
+        let standard_form_input = capabilities.supports_standard_form_input();
         let (explicit_gateway_oauth, experimental_api_enabled, opt_out_notification_methods) =
-            capabilities.unwrap_or_default().into_parts();
+            capabilities.into_parts();
         let (name, version) = client_info.into_name_and_version();
         // Codex sends the name in the headers of its requests to OpenAI. It is not sent here, but
         // the check is part of the handshake a client sees.
@@ -376,6 +379,7 @@ impl MessageProcessor {
         if session
             .initialize(InitializedConnectionSessionState {
                 experimental_api_enabled,
+                standard_form_input,
                 opted_out_notification_methods: opt_out_notification_methods.into_iter().collect(),
                 app_server_client_name: name,
                 client_version: version,
@@ -447,7 +451,6 @@ impl MessageProcessor {
             .map(RequestSerializationQueueKey::from_scope);
         let error_request_id = request_id.clone();
         let processor = Arc::clone(self);
-        let rpc_gate = Arc::clone(&session.rpc_gate);
         let request = QueuedInitializedRequest::new(Arc::clone(&session.rpc_gate), async move {
             let _turn_permit = turn_permit;
             // Settings changes admitted before the drain finish normally; turn work still waiting
@@ -457,7 +460,7 @@ impl MessageProcessor {
                 return;
             }
             processor
-                .handle_initialized_client_request(request_id, client_request, rpc_gate)
+                .handle_initialized_client_request(request_id, client_request, session)
                 .await;
         });
 
@@ -476,8 +479,13 @@ impl MessageProcessor {
         &self,
         request_id: ConnectionRequestId,
         client_request: ClientRequest,
-        rpc_gate: Arc<ConnectionRpcGate>,
+        session: Arc<ConnectionSessionState>,
     ) {
+        let rpc_gate = &session.rpc_gate;
+        let standard_form_input = session
+            .initialized
+            .get()
+            .is_some_and(|state| state.standard_form_input);
         if let Some(request) = client_request.plugin_request() {
             let result = match self.plugins.get() {
                 Ok(control)
@@ -582,7 +590,7 @@ impl MessageProcessor {
                 let result = Box::pin(self.thread_processor.thread_start(
                     request_id.clone(),
                     params,
-                    &self.thread_method_context(),
+                    &self.thread_method_context(standard_form_input),
                 ))
                 .await;
                 self.finish_turn_method(request_id, result).await;
@@ -593,7 +601,7 @@ impl MessageProcessor {
                 let result = Box::pin(self.thread_processor.thread_resume(
                     request_id.clone(),
                     params,
-                    &self.thread_method_context(),
+                    &self.thread_method_context(standard_form_input),
                 ))
                 .await;
                 self.finish_turn_method(request_id, result).await;
@@ -604,7 +612,7 @@ impl MessageProcessor {
                 let result = Box::pin(self.thread_processor.thread_fork(
                     request_id.clone(),
                     params,
-                    &self.thread_method_context(),
+                    &self.thread_method_context(standard_form_input),
                 ))
                 .await;
                 self.finish_turn_method(request_id, result).await;
@@ -744,7 +752,7 @@ impl MessageProcessor {
             ClientRequest::GatewayOAuthLogin { .. } => {
                 let result = Box::pin(self.gateway_oauth.login(
                     request_id.connection_id,
-                    &rpc_gate,
+                    rpc_gate,
                     &self.outgoing,
                 ))
                 .await;

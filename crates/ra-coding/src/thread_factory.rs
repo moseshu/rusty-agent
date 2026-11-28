@@ -215,6 +215,10 @@ impl CodingThreadFactory {
             .await
             .map_err(|error| hook_construction_error(&error))?,
         );
+        let settings = settings.with_mcp_elicitation_owner(
+            host.mcp_runtime()
+                .and_then(|mcp| mcp.elicitation_owner.clone()),
+        );
         settings.attach_hook_runtime(Arc::clone(hooks.runtime()));
         Ok((settings, models, hooks))
     }

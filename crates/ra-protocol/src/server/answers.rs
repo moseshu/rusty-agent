@@ -143,6 +143,22 @@ fn parse_mcp_tool_approval_response(
     }
 }
 
+/// Codex's response to a server-originated MCP elicitation.
+pub(crate) fn mcp_elicitation_answer(
+    answer: ClientAnswer,
+) -> super::protocol::McpServerElicitationRequestResponse {
+    use super::protocol::{McpServerElicitationAction, McpServerElicitationRequestResponse};
+    let action = match Outcome::from(answer) {
+        Outcome::Answered(value) => match serde_json::from_value(value) {
+            Ok(response) => return response,
+            Err(_) => McpServerElicitationAction::Decline,
+        },
+        Outcome::TurnTransition => McpServerElicitationAction::Cancel,
+        Outcome::Failed => McpServerElicitationAction::Decline,
+    };
+    McpServerElicitationRequestResponse::new(action)
+}
+
 /// Source MCP tool-approval response parsing. Prompt/Writes never inherit a remember answer.
 pub(crate) fn mcp_tool_approval_answer(
     answer: ClientAnswer,

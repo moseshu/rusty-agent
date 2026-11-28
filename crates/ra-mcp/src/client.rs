@@ -5,12 +5,12 @@ use ra_core::error::{Error, Result, ToolErrorKind};
 use rmcp::{
     RoleClient,
     model::{
-        CallToolRequest, CallToolRequestParams, CallToolResult, ClientConfig, ClientRequest,
-        ErrorCode, GetPromptRequest, GetPromptRequestParams, GetPromptResult, JsonObject,
-        ListPromptsRequest, ListPromptsResult, ListResourceTemplatesRequest,
-        ListResourceTemplatesResult, ListResourcesRequest, ListResourcesResult,
-        PaginatedRequestParams, ReadResourceRequest, ReadResourceRequestParams, ReadResourceResult,
-        RequestMetaObject, ServerPeerInfo, ServerResult, Tool,
+        CallToolRequest, CallToolRequestParams, CallToolResult, ClientRequest, ErrorCode,
+        GetPromptRequest, GetPromptRequestParams, GetPromptResult, JsonObject, ListPromptsRequest,
+        ListPromptsResult, ListResourceTemplatesRequest, ListResourceTemplatesResult,
+        ListResourcesRequest, ListResourcesResult, PaginatedRequestParams, ReadResourceRequest,
+        ReadResourceRequestParams, ReadResourceResult, RequestMetaObject, ServerPeerInfo,
+        ServerResult, Tool,
     },
     service::{ClientInitializeError, Peer, PeerRequestOptions, RunningService, ServiceError},
     transport::IntoTransport,
@@ -33,9 +33,12 @@ pub mod http;
 #[cfg(feature = "stdio")]
 pub mod stdio;
 
+mod elicitation;
 #[cfg(any(feature = "stdio", feature = "http"))]
 mod process_env;
 mod tool_list_changes;
+use elicitation::{ElicitationClientService, PauseState};
+pub use elicitation::{ElicitationResponse, SendElicitation};
 pub use tool_list_changes::McpToolListRevision;
 
 #[cfg(any(feature = "stdio", feature = "http"))]
@@ -64,7 +67,7 @@ pub const MAX_MCP_CATALOG_ITEMS: usize = 2_048;
 /// or prompts/list page, and the single-page resource requests. Startup and catalog overrides are
 /// opt-in product policy. Codex's per-server tool timeout can replace the session timeout for
 /// calls, including the Codex-style resource aggregation and the model-facing resource tools.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[allow(clippy::struct_field_names)] // Each timeout bounds a different protocol scope.
 pub struct McpClientOptions {
     session_timeout: Option<Duration>,
@@ -73,11 +76,31 @@ pub struct McpClientOptions {
     max_list_pages: Option<NonZeroUsize>,
     max_catalog_items: Option<usize>,
     tool_timeout: Option<Duration>,
+    elicitation: Option<SendElicitation>,
     cache_tools_list: bool,
     tool_filter: crate::filter::ToolFilter,
     require_approval: crate::approval::RequireApprovalSetting,
     tool_input_guardrails: Vec<ra_core::tool::ToolGuardrailId>,
     tool_output_guardrails: Vec<ra_core::tool::ToolGuardrailId>,
+}
+impl std::fmt::Debug for McpClientOptions {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("McpClientOptions")
+            .field("session_timeout", &self.session_timeout)
+            .field("startup_timeout", &self.startup_timeout)
+            .field("catalog_timeout", &self.catalog_timeout)
+            .field("max_list_pages", &self.max_list_pages)
+            .field("max_catalog_items", &self.max_catalog_items)
+            .field("tool_timeout", &self.tool_timeout)
+            .field("elicitation", &self.elicitation.is_some())
+            .field("cache_tools_list", &self.cache_tools_list)
+            .field("tool_filter", &self.tool_filter)
+            .field("require_approval", &self.require_approval)
+            .field("tool_input_guardrails", &self.tool_input_guardrails)
+            .field("tool_output_guardrails", &self.tool_output_guardrails)
+            .finish()
+    }
 }
 impl Default for McpClientOptions {
     fn default() -> Self {
@@ -88,6 +111,7 @@ impl Default for McpClientOptions {
             max_list_pages: None,
             max_catalog_items: None,
             tool_timeout: None,
+            elicitation: None,
             cache_tools_list: false,
             tool_filter: crate::filter::ToolFilter::default(),
             require_approval: crate::approval::RequireApprovalSetting::default(),
@@ -192,6 +216,13 @@ impl McpClientOptions {
         self.catalog_timeout = Some(DEFAULT_CATALOG_TIMEOUT);
         self
     }
+    /// Advertises form and URL elicitation and binds their handler to the connection.
+    #[must_use]
+    pub fn with_elicitation(mut self, send: SendElicitation) -> Self {
+        self.elicitation = Some(send);
+        self
+    }
+
     /// Sets a tools/call deadline that replaces the session timeout, as Codex's
     /// `tool_timeout_sec`.
     #[must_use]
@@ -216,9 +247,10 @@ struct ClientSessionServer {
     initial_tools_listed: AtomicBool,
     initialize_result: Arc<ServerPeerInfo>,
     tool_list_revision: McpToolListRevision,
-    service: Mutex<Option<RunningService<RoleClient, ClientConfig>>>,
+    service: Mutex<Option<RunningService<RoleClient, ElicitationClientService>>>,
     options: McpClientOptions,
     request_lock: Option<Mutex<()>>,
+    elicitation_pause: Option<PauseState>,
     #[cfg(feature = "http")]
     http_session: Option<Arc<http::HttpSession>>,
 }
@@ -281,8 +313,14 @@ impl McpClient {
         let name = server_name.into();
         validate_server_name(&name)?;
         let tool_list_revision = McpToolListRevision::default();
+        let elicitation_pause = options.elicitation.as_ref().map(|_| PauseState::new());
         let transport = tool_list_changes::track_tool_list_changes(transport, &tool_list_revision);
-        let initialize = rmcp::service::serve_client(ClientConfig::default(), transport);
+        let handler = ElicitationClientService {
+            info: elicitation::client_config(options.elicitation.is_some()),
+            send: options.elicitation.clone(),
+            pause: elicitation_pause.clone(),
+        };
+        let initialize = rmcp::service::serve_client(handler, transport);
         let service = match options.startup_timeout.or(options.session_timeout) {
             Some(timeout) => tokio::time::timeout(timeout, initialize)
                 .await
@@ -307,8 +345,9 @@ impl McpClient {
                 initialize_result,
                 tool_list_revision,
                 service: Mutex::new(Some(service)),
-                options,
                 request_lock: None,
+                options,
+                elicitation_pause,
                 #[cfg(feature = "http")]
                 http_session: None,
             }),
@@ -677,7 +716,13 @@ impl McpClient {
             Some(lock) => Some(lock.lock().await),
             None => None,
         };
-        send_request(peer, request, timeout, meta).await
+        if let (Some(pause), Some(timeout)) = (&self.session.elicitation_pause, timeout) {
+            Box::pin(pause.with_timeout(timeout, send_request(peer, request, None, meta)))
+                .await
+                .ok_or_else(|| safe_error(ToolErrorKind::Timeout, "MCP request timed out"))?
+        } else {
+            send_request(peer, request, timeout, meta).await
+        }
     }
     /// Calls the original protocol tool name. Arguments may be omitted or a JSON object; `meta`
     /// becomes the request's `_meta`, as Python's `call_tool(..., meta=...)`.
@@ -703,14 +748,9 @@ impl McpClient {
         self.tools
             .validate_required(name, arguments.as_ref(), self.server_name())?;
         params.arguments = arguments;
-        let result = self
-            .send_request(
-                peer,
-                ClientRequest::CallToolRequest(CallToolRequest::new(params)),
-                self.options().tool_timeout(),
-                meta,
-            )
-            .await?;
+        let request = ClientRequest::CallToolRequest(CallToolRequest::new(params));
+        let timeout = self.options().tool_timeout();
+        let result = self.send_request(peer, request, timeout, meta).await?;
         match result {
             ServerResult::CallToolResult(result) => Ok(result),
             _ => Err(safe_error(

@@ -135,6 +135,7 @@ pub(crate) struct ThreadMethodContext<'a> {
     pub(crate) factory: Option<Arc<dyn ThreadFactory>>,
     pub(crate) listener: ListenerTaskContext,
     pub(crate) session_source: SessionSource,
+    pub(crate) standard_form_input: bool,
 }
 
 impl ThreadRequestProcessor {
@@ -222,7 +223,12 @@ impl ThreadRequestProcessor {
             _ => ra_core::hook::SessionStartSource::Startup,
         };
         let builder = install_user_input(builder, &self.outgoing).with_session_start_source(source);
-        attach_server_requests(&builder, adapter.as_deref(), &self.outgoing);
+        attach_server_requests(
+            &builder,
+            adapter.as_deref(),
+            &self.outgoing,
+            context.standard_form_input && params.thread_source.as_deref() == Some("user"),
+        );
         let builder = match &store {
             Some(store) => {
                 let meta = new_session_meta(
@@ -449,7 +455,12 @@ impl ThreadRequestProcessor {
                 }
             };
         let builder = install_user_input(builder, &self.outgoing);
-        attach_server_requests(&builder, adapter.as_deref(), &self.outgoing);
+        attach_server_requests(
+            &builder,
+            adapter.as_deref(),
+            &self.outgoing,
+            context.standard_form_input && stored.thread_source() == Some("user"),
+        );
         if let Err(error) = install_agent_store(&builder, &store, &thread_id) {
             discard(&recorder).await;
             return Err(error);
@@ -609,7 +620,12 @@ impl ThreadRequestProcessor {
                 JsonRpcErrorObject::internal_error(format!("error forking thread: {error}"))
             })?;
         let builder = install_user_input(builder, &self.outgoing);
-        attach_server_requests(&builder, adapter.as_deref(), &self.outgoing);
+        attach_server_requests(
+            &builder,
+            adapter.as_deref(),
+            &self.outgoing,
+            context.standard_form_input && params.thread_source.as_deref() == Some("user"),
+        );
         let snapshot = ForkThreadParams::new(ForkSnapshot::Interrupted);
         let (builder, fork_records) = if params.ephemeral {
             let fork_records = snapshot

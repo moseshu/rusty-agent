@@ -287,7 +287,10 @@ fn approval_request(
             Some((method, request))
         }
         ServerRequestPayload::McpServerElicitationRequest(ref params) => {
-            let super::protocol::McpServerElicitationRequest::Form { meta, .. } = params.request();
+            let super::protocol::McpServerElicitationRequest::Form { meta, .. } = params.request()
+            else {
+                return None;
+            };
             let remember = meta
                 .as_ref()
                 .and_then(|meta| meta.get("persist"))

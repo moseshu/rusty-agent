@@ -34,7 +34,8 @@ use super::{
     approvals::ReviewDecision,
     outgoing::ConnectionRequestId,
     protocol::{
-        CommandExecutionRequestApprovalParams, MessagePhase, PermissionsRequestApprovalParams,
+        CommandExecutionRequestApprovalParams, McpServerElicitationRequestParams,
+        McpServerElicitationRequestResponse, MessagePhase, PermissionsRequestApprovalParams,
         PermissionsRequestApprovalResponse, Thread, ThreadItem, ThreadResumeInitialTurnsPageParams,
         ThreadSettingsRecord, ToolRequestUserInputParams, Turn, TurnError, TurnStatus,
     },
@@ -80,6 +81,11 @@ pub(crate) enum ThreadListenerCommand {
     RequestNetworkApproval {
         params: CommandExecutionRequestApprovalParams,
         response_tx: tokio::sync::oneshot::Sender<ReviewDecision>,
+    },
+    /// Asks the client to answer an in-flight MCP server request.
+    RequestMcpElicitation {
+        params: McpServerElicitationRequestParams,
+        response_tx: tokio::sync::oneshot::Sender<McpServerElicitationRequestResponse>,
     },
     /// Answers a `thread/resume` of the loaded thread and subscribes its connection, then tells
     /// the caller it is done.

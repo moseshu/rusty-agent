@@ -18,6 +18,7 @@ use ra_paths::AbsolutePathBuf;
 use std::{
     collections::{BTreeMap, HashMap},
     io,
+    sync::Arc,
 };
 
 #[derive(Debug, Clone)]
@@ -284,9 +285,14 @@ pub(crate) fn runtime_mcp_servers(
     config: &PluginRuntimeConfig,
     catalog: &ra_mcp::ResolvedMcpCatalog,
     user_file: Option<&AbsolutePathBuf>,
+    owner: Option<&Arc<crate::mcp::ElicitationOwner>>,
 ) -> crate::mcp::ProductMcpServers {
-    let mut plan =
-        crate::mcp::product_mcp_servers(catalog, config.cwd.as_path(), &config.http_client_factory);
+    let mut plan = crate::mcp::product_mcp_servers_with_owner(
+        catalog,
+        config.cwd.as_path(),
+        &config.http_client_factory,
+        owner,
+    );
     if config.features.enabled(Feature::McpToolListChanged) {
         crate::mcp::configure_tool_list_refresh(&mut plan.servers);
     }

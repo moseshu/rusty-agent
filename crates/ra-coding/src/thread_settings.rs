@@ -159,6 +159,7 @@ pub use product::ProductPermissionSource;
 /// A policy captured by one model step and its tools.
 #[derive(Clone, Debug)]
 pub struct CodingThreadSettings {
+    mcp_elicitation_owner: Option<Arc<crate::mcp::ElicitationOwner>>,
     // Where an MCP invocation hands its original protocol result and presentation limit to
     // its own post hook. Present only when product hooks are installed, so no entry waits for a consumer that
     // never comes; the hook runtime owns the table and clears it per turn.
@@ -687,6 +688,7 @@ impl CodingThreadSettingsAdapter {
         );
         Ok(Self {
             initial: CodingThreadSettings {
+                mcp_elicitation_owner: None,
                 // The default selection: the local environment at this cwd. Built directly rather
                 // than through JSON, which cannot carry a cwd that is not UTF-8; only the
                 // environment id of this entry is read, never its cwd text.
@@ -735,6 +737,14 @@ impl CodingThreadSettingsAdapter {
     #[must_use]
     pub(crate) fn for_new_thread(mut self) -> Self {
         self.initial.network_proxy = Arc::default();
+        self
+    }
+
+    pub(crate) fn with_mcp_elicitation_owner(
+        mut self,
+        owner: Option<Arc<crate::mcp::ElicitationOwner>>,
+    ) -> Self {
+        self.initial.mcp_elicitation_owner = owner;
         self
     }
 
@@ -1032,6 +1042,9 @@ impl ThreadSettingsAdapter for CodingThreadSettingsAdapter {
             .app_context()
             .and_then(|value| value.downcast_ref::<CodingThreadSettings>())
         {
+            if let Some(owner) = &settings.mcp_elicitation_owner {
+                owner.attach(requests.clone());
+            }
             settings.network_proxy.attach_requests(requests.clone());
             settings.permissions.attach(requests);
         }

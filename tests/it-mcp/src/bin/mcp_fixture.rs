@@ -1,4 +1,6 @@
 //! A real stdio MCP server for transport acceptance.
+#[path = "mcp_fixture/elicitation.rs"]
+mod elicitation;
 #[path = "../../support/mod.rs"]
 mod support;
 use rmcp::ServiceExt;
@@ -7,6 +9,13 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 #[tokio::main]
 async fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let Some(scenario) = args
+        .iter()
+        .find_map(|arg| arg.strip_prefix("--elicitation="))
+    {
+        elicitation::run(scenario).await;
+        return;
+    }
     if args.iter().any(|arg| arg == "--exit-early") {
         return;
     }

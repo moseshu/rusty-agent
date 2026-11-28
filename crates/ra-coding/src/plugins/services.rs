@@ -840,6 +840,7 @@ impl PluginServices {
                 &snapshot.config,
                 &snapshot.mcp_catalog,
                 user_file.as_ref(),
+                runtime.elicitation_owner.as_ref(),
             );
             async move {
                 let error = runtime

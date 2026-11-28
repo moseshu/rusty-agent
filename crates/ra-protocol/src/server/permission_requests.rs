@@ -31,12 +31,15 @@ use ra_runtime::{
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use super::{
-    answers::{command_execution_approval_decision, request_permissions_response},
+    answers::{
+        command_execution_approval_decision, mcp_elicitation_answer, request_permissions_response,
+    },
     approvals::ReviewDecision,
     outgoing::{OutgoingMessageSender, ServerNotification, ThreadScopedOutgoingMessageSender},
     protocol::{
         AdditionalFileSystemPermissions, CommandExecutionRequestApprovalParams, ERROR_METHOD,
-        ErrorNotification, FileSystemPath, PermissionsRequestApprovalParams,
+        ErrorNotification, FileSystemPath, McpServerElicitationRequestParams,
+        McpServerElicitationRequestResponse, PermissionsRequestApprovalParams,
         PermissionsRequestApprovalResponse, ServerRequestPayload, TurnError, WARNING_METHOD,
         WarningNotification,
     },
@@ -55,6 +58,7 @@ pub struct ThreadServerRequests {
     thread_id: SessionId,
     /// The spawned agent of the thread's tree the requests are made for, when not the thread.
     spawned: Option<SessionId>,
+    full_access_form_input: bool,
 }
 
 impl fmt::Debug for ThreadServerRequests {
@@ -79,6 +83,7 @@ impl ThreadServerRequests {
             outgoing: Arc::clone(outgoing),
             thread_id: thread_id.clone(),
             spawned: None,
+            full_access_form_input: false,
         }
     }
 
@@ -92,6 +97,12 @@ impl ThreadServerRequests {
             spawned: Some(session_id),
             ..self.clone()
         }
+    }
+
+    /// Whether this user thread can prompt for standard form input under full access.
+    #[must_use]
+    pub fn full_access_form_input(&self) -> bool {
+        self.spawned.is_none() && self.full_access_form_input
     }
 
     /// The thread the requests are made for.
@@ -114,6 +125,20 @@ impl ThreadServerRequests {
         let turn_id = thread.active_turn_id()?;
         let config = thread.turn_config(&turn_id)?;
         Some((turn_id, config))
+    }
+
+    /// Reads the active turn's policy or the owning thread's defaults between turns.
+    #[must_use]
+    pub fn mcp_elicitation_context(&self) -> Option<(Option<String>, RunConfig)> {
+        if let Some((turn, config)) = self.running_turn() {
+            return Some((Some(turn), config));
+        }
+        if self.spawned.is_some() {
+            return None;
+        }
+        self.thread
+            .upgrade()
+            .map(|thread| (None, thread.run_config()))
     }
 
     /// Resolves the model slug for a captured turn configuration, including the agent default.
@@ -173,6 +198,38 @@ impl ThreadServerRequests {
             .send(ThreadListenerCommand::RequestPermissions {
                 params,
                 response_tx: sender,
+            })
+            .ok()?;
+        receiver.await.ok()
+    }
+
+    /// Asks the owning thread's client to answer a server-originated MCP request.
+    /// Dropping the future withdraws the prompt and resolves its client request ID.
+    pub async fn request_mcp_elicitation(
+        &self,
+        params: McpServerElicitationRequestParams,
+    ) -> Option<McpServerElicitationRequestResponse> {
+        if params.thread_id() != self.thread_id() {
+            return None;
+        }
+        if let Some(session_id) = &self.spawned {
+            let run_id = ra_core::state::RunId::new(params.turn_id()?);
+            return self
+                .ask_as_spawned_agent(
+                    session_id,
+                    &run_id,
+                    ServerRequestPayload::McpServerElicitationRequest(params),
+                )
+                .await
+                .map(mcp_elicitation_answer);
+        }
+        let state = self.outgoing.thread_state().thread_state(&self.thread_id);
+        let commands = state.lock().await.listener_command_tx()?;
+        let (response_tx, receiver) = oneshot::channel();
+        commands
+            .send(ThreadListenerCommand::RequestMcpElicitation {
+                params,
+                response_tx,
             })
             .ok()?;
         receiver.await.ok()
@@ -245,17 +302,33 @@ impl ThreadServerRequests {
         .with_request_owner(session_id.clone());
         let session_id = session_id.clone();
         let run_id = run_id.clone();
+        let is_elicitation = matches!(
+            &request,
+            ServerRequestPayload::McpServerElicitationRequest(_)
+        );
         // The request belongs to a task of its own, not to the tool waiting for it: a tool that is
         // cancelled stops waiting, and the request is still withdrawn — and the client told it is
         // resolved — once the run that asked has ended.
-        let (answered, answer) = oneshot::channel();
+        let (mut answered, answer) = oneshot::channel();
         tokio::spawn(async move {
+            if is_elicitation && answered.is_closed() {
+                return;
+            }
             let (request_id, answer) = outgoing.send_request_to_current_connections(request).await;
             let waiting = outgoing.wait_for_answer(request_id.clone(), answer);
             tokio::pin!(waiting);
             let answer = tokio::select! {
                 answer = &mut waiting => Some(answer),
-                () = control.run_ended(&session_id, &run_id) => {
+                () = async {
+                    if is_elicitation {
+                        tokio::select! {
+                            () = answered.closed() => {}
+                            () = control.run_ended(&session_id, &run_id) => {}
+                        }
+                    } else {
+                        control.run_ended(&session_id, &run_id).await;
+                    }
+                } => {
                     outgoing.abort_server_requests(&[request_id]);
                     // Completes with the withdrawal and tells the client it is resolved.
                     drop((&mut waiting).await);
@@ -295,6 +368,33 @@ pub(crate) async fn send_warning(
         // The notification is a plain record, so this does not happen.
         Err(error) => tracing::error!("failed to serialize {WARNING_METHOD}: {error}"),
     }
+}
+
+/// Delivers a prompt in turn order and withdraws it if the MCP peer stops waiting.
+pub(crate) async fn request_mcp_elicitation(
+    params: McpServerElicitationRequestParams,
+    mut response_tx: oneshot::Sender<McpServerElicitationRequestResponse>,
+    outgoing: ThreadScopedOutgoingMessageSender,
+    thread_watch: &Arc<ThreadWatchManager>,
+    thread_id: &SessionId,
+) {
+    let permission_guard = thread_watch.note_permission_requested(thread_id).await;
+    let (request_id, answer) = outgoing
+        .send_request(ServerRequestPayload::McpServerElicitationRequest(params))
+        .await;
+    tokio::spawn(async move {
+        let answer = tokio::select! {
+            answer = answer => answer,
+            () = response_tx.closed() => {
+                outgoing.abort_server_requests(std::slice::from_ref(&request_id));
+                outgoing.resolve_server_request(request_id).await;
+                return;
+            }
+        };
+        outgoing.resolve_server_request(request_id).await;
+        drop(permission_guard);
+        let _ = response_tx.send(mcp_elicitation_answer(answer));
+    });
 }
 
 /// Sends a network approval in the listener's turn order, then waits for the answer in a task of
@@ -413,16 +513,16 @@ pub(crate) fn attach_server_requests(
     builder: &AgentThreadBuilder,
     adapter: Option<&dyn ThreadSettingsAdapter>,
     outgoing: &Arc<OutgoingMessageSender>,
+    full_access_form_input: bool,
 ) {
     if let Some(adapter) = adapter {
-        adapter.attach_server_requests(
-            builder.config(),
-            ThreadServerRequests::new(
-                outgoing,
-                builder.thread_id(),
-                builder.event_sender(),
-                builder.thread_handle(),
-            ),
+        let mut requests = ThreadServerRequests::new(
+            outgoing,
+            builder.thread_id(),
+            builder.event_sender(),
+            builder.thread_handle(),
         );
+        requests.full_access_form_input = full_access_form_input;
+        adapter.attach_server_requests(builder.config(), requests);
     }
 }

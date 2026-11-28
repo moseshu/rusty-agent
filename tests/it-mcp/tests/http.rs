@@ -936,3 +936,119 @@ async fn routed_requests_keep_static_header_precedence_and_session_lifecycle() {
 
 #[path = "http/headers_helper.rs"]
 mod headers_helper;
+
+#[tokio::test]
+async fn server_elicitation_replies_over_http_while_the_tool_stream_is_open() {
+    use axum::{Json, body::Body};
+    use futures::{StreamExt, stream};
+    use ra_mcp::{
+        client::ElicitationResponse,
+        rmcp::model::{ElicitRequestParams, ElicitationAction, RequestParamsMeta},
+    };
+    use tokio::sync::oneshot;
+
+    async fn eliciting(
+        State(pending): State<Arc<Mutex<Option<oneshot::Sender<Value>>>>>,
+        method: Method,
+        body: Bytes,
+    ) -> Response {
+        if method == Method::GET {
+            return StatusCode::METHOD_NOT_ALLOWED.into_response();
+        }
+        if method == Method::DELETE {
+            return StatusCode::OK.into_response();
+        }
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        let id = body["id"].clone();
+        match body["method"].as_str() {
+            Some("initialize") => {
+                assert!(body["params"]["capabilities"]["elicitation"]["form"].is_object());
+                (
+                    [("mcp-session-id", "elicitation")],
+                    Json(json!({
+                        "jsonrpc":"2.0","id":id,"result":{
+                            "protocolVersion":"2025-11-25","capabilities":{"tools":{}},
+                            "serverInfo":{"name":"eliciting","version":"1"}
+                        }
+                    })),
+                )
+                    .into_response()
+            }
+            Some("notifications/initialized") => StatusCode::ACCEPTED.into_response(),
+            Some("tools/call") => {
+                let (answer, response) = oneshot::channel();
+                *pending.lock().unwrap() = Some(answer);
+                let request = json!({
+                    "jsonrpc":"2.0","id":"input","method":"elicitation/create","params":{
+                        "mode":"form","message":"Confirm",
+                        "_meta":{"source":"http"},
+                        "requestedSchema":{"type":"object","properties":{"confirmed":{"type":"boolean"}}}
+                    }
+                });
+                let response = stream::once(async move {
+                    let answer = response.await.unwrap();
+                    let response = json!({"jsonrpc":"2.0","id":id,"result":{
+                        "content":[{"type":"text","text":answer.to_string()}]
+                    }});
+                    Ok::<_, std::convert::Infallible>(format!("data: {response}\n\n"))
+                });
+                let events = stream::iter([Ok(format!("data: {request}\n\n"))]).chain(response);
+                (
+                    [("content-type", "text/event-stream")],
+                    Body::from_stream(events),
+                )
+                    .into_response()
+            }
+            None if id == "input" => {
+                pending
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .unwrap()
+                    .send(body["result"].clone())
+                    .unwrap();
+                StatusCode::ACCEPTED.into_response()
+            }
+            _ => StatusCode::BAD_REQUEST.into_response(),
+        }
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let app = Router::new()
+        .route("/mcp", any(eliciting))
+        .with_state(Arc::new(Mutex::new(None)));
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let send = Arc::new(
+        |params: ElicitRequestParams| -> futures::future::BoxFuture<'static, ElicitationResponse> {
+            Box::pin(async move {
+                assert!(
+                    matches!(&params, ElicitRequestParams::FormElicitationParams { message, .. } if message == "Confirm")
+                );
+                assert_eq!(params.meta().unwrap().get("source"), Some(&json!("http")));
+                ElicitationResponse::from_parts(
+                    ElicitationAction::Accept,
+                    Some(json!({"confirmed":true})),
+                    None,
+                )
+            })
+        },
+    );
+    let client = McpClient::connect_http(
+        "eliciting",
+        McpHttpParams::new(url),
+        McpClientOptions::default().with_elicitation(send),
+    )
+    .await
+    .unwrap();
+    let response = client.call_tool("confirm", None, None).await.unwrap();
+    let text = &response.content[0].as_text().unwrap().text;
+    assert_eq!(
+        serde_json::from_str::<Value>(text).unwrap(),
+        json!({"action":"accept","content":{"confirmed":true}})
+    );
+    client.cleanup().await.unwrap();
+    task.abort();
+}

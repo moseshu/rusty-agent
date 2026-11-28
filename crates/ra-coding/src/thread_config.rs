@@ -112,13 +112,18 @@ impl ThreadConfigRefresh {
         config: &Config,
         plugins: &PluginServices,
     ) -> ra_core::error::Result<Arc<CodingMcpRuntime>> {
-        let plan = mcp_plan(config, plugins).await;
+        let owner = Arc::new(crate::mcp::ElicitationOwner::default());
+        let plan = mcp_plan(config, plugins, Some(&owner)).await;
         let naming = if config.prefix_mcp_tool_names() {
             McpToolNaming::Namespaced
         } else {
             McpToolNaming::Original
         };
-        CodingMcpRuntime::new(plan.servers, McpDiscoveryOptions::new().with_naming(naming))
+        CodingMcpRuntime::new_with_owner(
+            plan.servers,
+            McpDiscoveryOptions::new().with_naming(naming),
+            Some(owner),
+        )
     }
 
     pub(crate) async fn close(&self) {
@@ -163,9 +168,10 @@ impl ThreadConfigRefresh {
                     &hooks.plugin_hook_load_warnings,
                 );
             let plan = match &self.mcp {
-                Some(mcp) if reload || refresh_sources => {
-                    Some((mcp, mcp_plan(&config, &self.plugins).await))
-                }
+                Some(mcp) if reload || refresh_sources => Some((
+                    mcp,
+                    mcp_plan(&config, &self.plugins, mcp.elicitation_owner.as_ref()).await,
+                )),
                 _ => None,
             };
             let publish_config = || {
@@ -215,7 +221,11 @@ impl ThreadConfigRefresh {
     }
 }
 
-async fn mcp_plan(config: &Config, plugins: &PluginServices) -> ProductMcpServers {
+async fn mcp_plan(
+    config: &Config,
+    plugins: &PluginServices,
+    owner: Option<&Arc<crate::mcp::ElicitationOwner>>,
+) -> ProductMcpServers {
     let config = config.plugin_runtime_config();
     let outcome = plugins
         .plugins_for_config(&config.plugins_config_input())
@@ -232,8 +242,12 @@ async fn mcp_plan(config: &Config, plugins: &PluginServices) -> ProductMcpServer
             _ => None,
         })
         .or_else(|| plugins.config_manager.user_config_path().ok());
-    let plan =
-        crate::plugins::runtime_config::runtime_mcp_servers(&config, &catalog, user_file.as_ref());
+    let plan = crate::plugins::runtime_config::runtime_mcp_servers(
+        &config,
+        &catalog,
+        user_file.as_ref(),
+        owner,
+    );
     for (server, reason) in &plan.unavailable {
         tracing::warn!(%server, %reason, "MCP server is unavailable in the thread runtime");
     }

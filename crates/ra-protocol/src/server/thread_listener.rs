@@ -59,7 +59,9 @@ use super::{
         OutgoingMessageSender, ServerNotification, ThreadScopedOutgoingMessageSender,
         now_unix_timestamp_ms,
     },
-    permission_requests::{request_network_approval, request_permissions, send_warning},
+    permission_requests::{
+        request_mcp_elicitation, request_network_approval, request_permissions, send_warning,
+    },
     protocol::{
         AGENT_MESSAGE_DELTA_METHOD, AgentMessageDeltaNotification,
         COMMAND_EXECUTION_OUTPUT_DELTA_METHOD, CommandExecutionOutputDeltaNotification,
@@ -593,6 +595,17 @@ async fn handle_thread_listener_command(
     thread_state: &Mutex<ThreadState>,
     command: ThreadListenerCommand,
 ) {
+    let outgoing = || {
+        let thread_id = loaded.thread_id();
+        ThreadScopedOutgoingMessageSender::new(
+            Arc::clone(&context.outgoing),
+            context
+                .outgoing
+                .thread_state()
+                .subscribed_connection_ids(thread_id),
+            thread_id.clone(),
+        )
+    };
     match command {
         ThreadListenerCommand::RequestUserInput {
             params,
@@ -604,21 +617,12 @@ async fn handle_thread_listener_command(
             {
                 return;
             }
-            let thread_id = loaded.thread_id();
-            let outgoing = ThreadScopedOutgoingMessageSender::new(
-                Arc::clone(&context.outgoing),
-                context
-                    .outgoing
-                    .thread_state()
-                    .subscribed_connection_ids(thread_id),
-                thread_id.clone(),
-            );
             request_user_input(
                 params,
                 response_tx,
-                outgoing,
+                outgoing(),
                 &context.thread_watch,
-                thread_id,
+                loaded.thread_id(),
             )
             .await;
         }
@@ -632,22 +636,16 @@ async fn handle_thread_listener_command(
             {
                 return;
             }
-            let thread_id = loaded.thread_id();
-            let outgoing = ThreadScopedOutgoingMessageSender::new(
-                Arc::clone(&context.outgoing),
-                context
-                    .outgoing
-                    .thread_state()
-                    .subscribed_connection_ids(thread_id),
-                thread_id.clone(),
-            );
             request_permissions(
                 params,
                 response_tx,
-                outgoing,
+                outgoing(),
                 &context.thread_watch,
                 loaded.clone(),
-                context.outgoing.thread_state().thread_state(thread_id),
+                context
+                    .outgoing
+                    .thread_state()
+                    .thread_state(loaded.thread_id()),
             )
             .await;
         }
@@ -661,17 +659,32 @@ async fn handle_thread_listener_command(
             {
                 return;
             }
-            let thread_id = loaded.thread_id();
-            let outgoing = ThreadScopedOutgoingMessageSender::new(
-                Arc::clone(&context.outgoing),
-                context
-                    .outgoing
-                    .thread_state()
-                    .subscribed_connection_ids(thread_id),
-                thread_id.clone(),
-            );
-            request_network_approval(params, response_tx, outgoing, &context.thread_watch, loaded)
-                .await;
+            request_network_approval(
+                params,
+                response_tx,
+                outgoing(),
+                &context.thread_watch,
+                loaded,
+            )
+            .await;
+        }
+        ThreadListenerCommand::RequestMcpElicitation {
+            params,
+            response_tx,
+        } => {
+            if response_tx.is_closed()
+                || thread_state.lock().await.active_turn_id() != params.turn_id()
+            {
+                return;
+            }
+            request_mcp_elicitation(
+                params,
+                response_tx,
+                outgoing(),
+                &context.thread_watch,
+                loaded.thread_id(),
+            )
+            .await;
         }
         ThreadListenerCommand::SendThreadResumeResponse {
             request,

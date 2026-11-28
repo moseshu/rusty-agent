@@ -913,10 +913,27 @@ to a session grant if persistence fails. This does not implement the pending gen
 configuration hot-update capability. Refresh before initial startup now compares the startup
 deadline as well as identity, so the first connection uses the newly selected manager budget.
 
-The new elicitation wire records cover the product-generated standard approval form. Its empty
-schema is JSON rather than the upstream general form-schema type; constructors/accessors retain
-Rust public-record evolution safety. Arbitrary MCP-server forms, URL flows and OAuth/EMA lifecycle
-are still separate, unimplemented transport capabilities. This change adds no account machinery.
+### MCP server-initiated form and URL elicitation
+
+Servers in a thread-owned coding MCP runtime can request input over stdio or Streamable HTTP. The
+app server sends `mcpServer/elicitation/request` with the owning thread and server name. It associates
+the prompt with the active turn, or sends a null turn ID between turns. Form schemas stay JSON on the app-server wire, including defaults from legacy requests that
+omit `mode`. The client answer's action, content, and metadata return to the MCP server. A client
+`cancel` answer cancels the interaction while the tool can continue. A server cancellation or
+turn interruption withdraws the prompt and emits `serverRequest/resolved`.
+
+The approval policy applies to server prompts. A full-access profile under policy `never`
+automatically accepts a standard form with no properties. Interactive standard forms in that
+profile require a user thread and a client that declared `openai/standard-form-input`. The
+`tool_call_mcp_elicitation` feature selects the UI format for product tool approval.
+
+Waiting for a client answer pauses active request deadlines on the same MCP connection. Legacy
+stdio operations can proceed concurrently. Streamable HTTP retains its existing request lock and
+stream inactivity timeout. Host-supplied shared runtimes have no single app-server thread owner
+and their product registrations do not advertise server elicitation.
+
+Codex's OpenAI form extensions and modern `input_required` continuations remain pending.
+A strict automatic review request receives Codex's decline for an unavailable reviewer.
 
 ### Product MCP policy and connection refresh corrections
 
@@ -2377,8 +2394,8 @@ layers. Standalone skill and MCP consumers still use the latest service configur
 the explicitly supplied shared MCP runtime retains its host-owned lifecycle and global
 protocol controls. The per-thread registry supplies model tools and hooks. New local MCP
 features in this refresh are limited to the wiring already supported by that registry,
-including the tool-list notification and tool approval controls. Executor transports, OAuth
-and EMA lifecycle, and server-initiated elicitation have separate implementation work.
+including the tool-list notification and tool approval controls. Executor transports, OAuth,
+and EMA lifecycle have separate implementation work.
 
 Plugin invalidation rebuilds hooks and MCP from the loaded configuration. A user-configuration
 reload reads the user layers explicitly. Marketplace add and remove refresh shared caches, and

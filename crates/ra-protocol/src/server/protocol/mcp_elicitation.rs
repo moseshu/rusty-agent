@@ -1,12 +1,10 @@
 // Adapted from openai/codex (Apache-2.0) @ 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052, modified.
-//! The form-mode wire request emitted by product MCP tool approval.
+//! Wire requests for MCP server elicitation and product MCP tool approval.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Correlation and form contents of `mcpServer/elicitation/request`.
-/// The producer emits the source's empty approval schema; arbitrary server-originated forms
-/// and account authentication elicitations are separate transport capabilities.
+/// Correlation and contents of `mcpServer/elicitation/request`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[serde(rename_all = "camelCase")]
@@ -18,26 +16,39 @@ pub struct McpServerElicitationRequestParams {
     request: McpServerElicitationRequest,
 }
 
-/// The source form envelope. The schema stays JSON at this product-generated boundary.
+/// The MCP interaction the client presents to the user.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[serde(tag = "mode", rename_all = "camelCase")]
 pub enum McpServerElicitationRequest {
-    /// Requests approval through a standard MCP form.
+    /// Requests input through a standard MCP form.
     #[serde(rename_all = "camelCase")]
     Form {
-        /// Privileged product approval metadata.
+        /// Optional request metadata.
         #[serde(rename = "_meta")]
         meta: Option<Value>,
         /// Question shown to the client.
         message: String,
-        /// The source's empty object schema for an approval form.
+        /// The schema for the requested input.
         requested_schema: Value,
+    },
+    /// Requests an interaction at a server-provided URL.
+    #[serde(rename_all = "camelCase")]
+    Url {
+        /// Optional request metadata.
+        #[serde(rename = "_meta")]
+        meta: Option<Value>,
+        /// Question shown to the client.
+        message: String,
+        /// URL where the interaction takes place.
+        url: String,
+        /// Server-assigned ID for the URL interaction.
+        elicitation_id: String,
     },
 }
 
 impl McpServerElicitationRequestParams {
-    /// Correlates a product-generated approval form with its thread, turn and MCP server.
+    /// Correlates an elicitation with its thread, turn and MCP server.
     #[must_use]
     pub fn new(
         thread_id: String,
@@ -52,7 +63,7 @@ impl McpServerElicitationRequestParams {
             request,
         }
     }
-    /// The product-generated form, including approval scope metadata.
+    /// The elicitation payload.
     #[must_use]
     pub const fn request(&self) -> &McpServerElicitationRequest {
         &self.request
@@ -83,7 +94,7 @@ pub enum McpServerElicitationAction {
     Accept,
     /// Refuse this invocation.
     Decline,
-    /// Cancel the turn.
+    /// Cancel the interaction.
     Cancel,
 }
 

@@ -41,6 +41,8 @@ use tokio::sync::{broadcast, watch};
 use tokio_util::sync::CancellationToken;
 
 mod approval;
+mod elicitation;
+pub(crate) use elicitation::ElicitationOwner;
 mod hook_catalog;
 mod live_tool_catalog;
 mod product;
@@ -101,6 +103,7 @@ pub(crate) fn configure_approval_sources(
     }
 }
 mod startup;
+pub(crate) use product::product_mcp_servers_with_owner;
 pub use product::{ProductMcpServers, product_mcp_servers};
 use startup::{DeferredClient, startup_error_display};
 
@@ -285,6 +288,7 @@ struct EntryState {
 /// A shared, explicitly selected coding-product MCP runtime and per-model-call tool resolver.
 /// The host must await shutdown while its Tokio runtime is still alive.
 pub struct CodingMcpRuntime {
+    pub(crate) elicitation_owner: Option<Arc<ElicitationOwner>>,
     // Readers capture one published set; replacement publishes a new one under `registry`.
     entries: std::sync::RwLock<Arc<Vec<Arc<Entry>>>>,
     changes: broadcast::Sender<McpServerStatus>,
@@ -297,6 +301,14 @@ pub struct CodingMcpRuntime {
 impl CodingMcpRuntime {
     /// Creates a name-addressed product registry; duplicates fail before any connection opens.
     pub fn new(configs: Vec<McpServerConfig>, discovery: McpDiscoveryOptions) -> Result<Arc<Self>> {
+        Self::new_with_owner(configs, discovery, None)
+    }
+
+    pub(crate) fn new_with_owner(
+        configs: Vec<McpServerConfig>,
+        discovery: McpDiscoveryOptions,
+        elicitation_owner: Option<Arc<ElicitationOwner>>,
+    ) -> Result<Arc<Self>> {
         validate_configs(&configs)?;
         let (changes, _) = broadcast::channel(256);
         let tool_catalog_cache = ToolCatalogCache::default();
@@ -305,6 +317,7 @@ impl CodingMcpRuntime {
             .map(|config| Entry::new(config, changes.clone(), &tool_catalog_cache))
             .collect();
         Ok(Arc::new(Self {
+            elicitation_owner,
             entries: std::sync::RwLock::new(Arc::new(entries)),
             changes,
             discovery,

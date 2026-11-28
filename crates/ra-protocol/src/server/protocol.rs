@@ -1121,9 +1121,7 @@ impl ClientInfo {
 
 /// What the client declares it can take: Codex's `InitializeCapabilities`.
 ///
-/// Codex's other capabilities are not read here: `requestAttestation` belongs to its account
-/// machinery, and `mcpServerOpenaiFormElicitation` and `extensions` are MCP client settings, which
-/// come with the MCP methods.
+/// The standard form extension opts user-created threads into interactive forms in full access.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1133,6 +1131,8 @@ pub struct InitializeCapabilities {
     #[serde(default)]
     experimental_api: bool,
     opt_out_notification_methods: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    extensions: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 impl InitializeCapabilities {
@@ -1183,6 +1183,12 @@ impl InitializeCapabilities {
     #[must_use]
     pub fn opt_out_notification_methods(&self) -> Option<&[String]> {
         self.opt_out_notification_methods.as_deref()
+    }
+
+    pub(crate) fn supports_standard_form_input(&self) -> bool {
+        self.extensions
+            .as_ref()
+            .is_some_and(|extensions| extensions.contains_key("openai/standard-form-input"))
     }
 
     pub(crate) fn into_parts(self) -> (bool, bool, Vec<String>) {
