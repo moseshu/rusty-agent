@@ -45,7 +45,35 @@ impl std::fmt::Display for HttpHeadersHelperProcessError {
 
 impl std::error::Error for HttpHeadersHelperProcessError {}
 
-pub(super) fn helper_diagnostic(
+/// Fixed diagnostics a custom exchange can surface without including transport secrets.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug)]
+pub enum HttpExchangeDiagnostic {
+    /// The executor cannot resolve credentials in its own environment.
+    ExecutorCredentialsUnsupported,
+    /// The configured host bearer variable is unset or empty.
+    MissingBearerToken,
+    /// The bearer token cannot be used as an HTTP header.
+    InvalidBearerToken,
+    /// The remote executor connection was lost.
+    ExecutorDisconnected,
+}
+
+impl std::fmt::Display for HttpExchangeDiagnostic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::ExecutorCredentialsUnsupported =>
+                "MCP server requires executor-side environment credential resolution; update the executor to a version that supports it (host fallback is disabled)",
+            Self::MissingBearerToken => "MCP bearer token environment variable is missing or empty",
+            Self::InvalidBearerToken => "invalid MCP bearer token",
+            Self::ExecutorDisconnected => "MCP HTTP executor connection was lost",
+        })
+    }
+}
+
+impl std::error::Error for HttpExchangeDiagnostic {}
+
+pub(super) fn transport_diagnostic(
     error: &rmcp::transport::DynamicTransportError,
 ) -> Option<ra_core::error::Error> {
     use rmcp::transport::streamable_http_client::StreamableHttpError;
@@ -56,9 +84,26 @@ pub(super) fn helper_diagnostic(
     else {
         return None;
     };
-    let diagnostic = error
-        .get_ref()?
-        .downcast_ref::<headers_helper::HelperFailure>()?;
+    if error.kind() == std::io::ErrorKind::TimedOut {
+        return Some(safe_error(
+            ToolErrorKind::Timeout,
+            "MCP HTTP request timed out",
+        ));
+    }
+    let source = error.get_ref()?;
+    if let Some(diagnostic) = source.downcast_ref::<HttpExchangeDiagnostic>() {
+        let kind = match diagnostic {
+            HttpExchangeDiagnostic::MissingBearerToken
+            | HttpExchangeDiagnostic::InvalidBearerToken => ToolErrorKind::InvalidInput,
+            _ => ToolErrorKind::ExecutionFailed,
+        };
+        return Some(ra_core::error::Error::tool(
+            kind,
+            "mcp",
+            diagnostic.to_string(),
+        ));
+    }
+    let diagnostic = source.downcast_ref::<headers_helper::HelperFailure>()?;
     Some(ra_core::error::Error::tool(
         ToolErrorKind::ExecutionFailed,
         "mcp",
@@ -79,6 +124,12 @@ type ClientFactory = Arc<
         + Sync,
 >;
 
+type HttpExchange = Arc<
+    dyn Fn(reqwest::Request) -> BoxFuture<'static, std::io::Result<reqwest::Response>>
+        + Send
+        + Sync,
+>;
+
 /// Remote parameters corresponding to Python's `MCPServerStreamableHttpParams`.
 /// Secrets and user-supplied callbacks are deliberately absent from Debug output.
 #[derive(Clone)]
@@ -94,6 +145,7 @@ pub struct McpHttpParams {
     client_factory: Option<ClientFactory>,
     route_factory: Option<ra_http::HttpClientFactory>,
     headers_helper: Option<headers_helper::RunHelper>,
+    exchange: Option<HttpExchange>,
 }
 impl McpHttpParams {
     /// Selects an MCP endpoint. HTTP connect and stream read timeouts default to 5 and 300 seconds.
@@ -111,6 +163,7 @@ impl McpHttpParams {
             client_factory: None,
             route_factory: None,
             headers_helper: None,
+            exchange: None,
         }
     }
     /// Explicitly routes product requests through the owner's destination and proxy policy.
@@ -118,6 +171,22 @@ impl McpHttpParams {
     #[must_use]
     pub fn with_route_factory(mut self, factory: ra_http::HttpClientFactory) -> Self {
         self.route_factory = Some(factory);
+        self
+    }
+
+    /// Sends every HTTP request through the supplied transport, including SSE and session cleanup.
+    /// Static headers still apply. Host authentication, helpers, and HTTP factories are incompatible.
+    /// The stream read timeout bounds the wait for headers and inactivity while reading the
+    /// response. When initialization has a deadline, handshake requests also carry and observe
+    /// their remaining time. The exchange owns connection setup, so the connect timeout does not
+    /// apply. Raw error messages from the exchange are redacted.
+    #[must_use]
+    pub fn with_http_exchange<F, Fut>(mut self, exchange: F) -> Self
+    where
+        F: Fn(reqwest::Request) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = std::io::Result<reqwest::Response>> + Send + 'static,
+    {
+        self.exchange = Some(Arc::new(move |request| Box::pin(exchange(request))));
         self
     }
 
@@ -209,7 +278,11 @@ impl McpClient {
     ) -> Result<Self> {
         let name = server_name.into();
         super::validate_server_name(&name)?;
-        let backend = transport::HttpClient::new(&params)?;
+        let deadline = options
+            .startup_timeout
+            .or(options.session_timeout)
+            .and_then(|timeout| tokio::time::Instant::now().checked_add(timeout));
+        let backend = transport::HttpClient::new(&params)?.with_initialize_deadline(deadline);
         let session = backend.session.clone();
         let mut guard = transport::ConnectGuard::new(backend.clone());
         // Python's initialized-session path does not transparently reinitialize or replay a

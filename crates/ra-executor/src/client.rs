@@ -61,13 +61,16 @@ use tokio::time::{Instant, sleep, timeout, timeout_at};
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 use tracing::{Instrument, debug, instrument::WithSubscriber};
 mod connection_failure;
+mod rpc_http;
 use connection_failure::ConnectionFailure;
 pub(crate) use connection_failure::can_retry_connection_attempt;
+pub use rpc_http::HttpResponseBodyStream;
 const ENVIRONMENT_INFO_TIMEOUT: Duration = Duration::from_secs(30);
 const ENVIRONMENT_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 const SESSION_RECOVERY_TIMEOUT: Duration = Duration::from_secs(25);
 const SESSION_RECOVERY_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 struct Inner {
+    http_bodies: rpc_http::HttpBodyRoutes,
     connection: StdMutex<ConnectionState>,
     connection_changed: watch::Sender<()>,
     session_id: OnceLock<String>,
@@ -778,6 +781,7 @@ impl ExecServerClient {
         let rpc = Arc::new(rpc);
         let client = Self {
             inner: Arc::new(Inner {
+                http_bodies: rpc_http::HttpBodyRoutes::default(),
                 connection: StdMutex::new(ConnectionState {
                     status: ConnectionStatus::Connected(Arc::clone(&rpc)),
                     executor_registration_id: None,
@@ -832,6 +836,11 @@ impl ExecServerClient {
                     response.session_id
                 )));
             }
+            if let Some(info) = &response.environment_info {
+                let _ = rpc_client
+                    .http_header_env_vars
+                    .set(info.capabilities.http_header_env_vars);
+            }
             rpc_client
                 .notify(INITIALIZED_METHOD, &serde_json::json!({}))
                 .await?;
@@ -856,6 +865,7 @@ impl ExecServerClient {
                 };
                 match event {
                     RpcClientEvent::Disconnected { reason } => {
+                        inner.http_bodies.disconnect(&rpc);
                         inner.request_recovery(rpc, disconnected_message(reason.as_deref()));
                         return;
                     }
@@ -874,6 +884,12 @@ impl ExecServerClient {
                             inner.request_recovery(rpc, disconnected_message(None));
                             return;
                         }
+                    }
+                    RpcClientEvent::Notification(notification)
+                        if notification.method
+                            == crate::protocol::HTTP_REQUEST_BODY_DELTA_METHOD =>
+                    {
+                        inner.http_bodies.deliver(&rpc, notification.params);
                     }
                     RpcClientEvent::Notification(_) => {}
                 }

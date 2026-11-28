@@ -37,6 +37,8 @@ pub enum ExecServerError {
     Json(#[from] serde_json::Error),
     #[error("HTTP request failed: {0}")]
     HttpRequest(String),
+    #[error("exec-server does not support executor-side HTTP header environment variables")]
+    HttpHeaderEnvVarsUnsupported,
     #[error("authentication required: {0}")]
     AuthenticationRequired(String),
     #[error("exec-server protocol error: {0}")]

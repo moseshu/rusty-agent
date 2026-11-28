@@ -845,3 +845,243 @@ async fn failed_reconnect_does_not_burn_environment() {
     drop(client);
     server.await.expect("server task should finish");
 }
+
+#[tokio::test]
+async fn executor_http_streams_body_and_rechecks_environment_headers_after_recovery()
+-> anyhow::Result<()> {
+    use ra_executor::protocol::{
+        HTTP_REQUEST_BODY_DELTA_METHOD, HTTP_REQUEST_METHOD, HttpHeader, HttpRedirectPolicy,
+        HttpRequestBodyDeltaNotification, HttpRequestParams, HttpRequestResponse,
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("ws://{}", listener.local_addr()?);
+    let (recover, recovery) = oneshot::channel();
+    let (reconnected, reconnect_ready) = oneshot::channel();
+    let server = tokio::spawn(async move {
+        let mut first = accept_websocket(&listener).await;
+        let mut info = ra_executor::test_api::environment::local_environment_info();
+        info.capabilities.http_header_env_vars = true;
+        complete_websocket_initialize_with_environment_info(
+            &mut first,
+            "executor-http",
+            None,
+            Some(info.clone()),
+        )
+        .await;
+        let JSONRPCMessage::Request(request) = read_jsonrpc_websocket(&mut first).await else {
+            panic!("expected HTTP request");
+        };
+        assert_eq!(request.method, HTTP_REQUEST_METHOD);
+        let params: HttpRequestParams = serde_json::from_value(request.params.unwrap()).unwrap();
+        assert!(params.stream_response);
+        assert_ne!(params.request_id, "caller-id");
+        assert_eq!(params.redirect_policy, HttpRedirectPolicy::Stop);
+        assert_eq!(
+            params.headers,
+            [HttpHeader {
+                name: "authorization".into(),
+                value: "Bearer ".into(),
+                value_env_var: Some("EXECUTOR_MCP_TEST_TOKEN".into()),
+            }]
+        );
+        let delta = |seq, bytes: &[u8], done| {
+            JSONRPCMessage::Notification(JSONRPCNotification {
+                method: HTTP_REQUEST_BODY_DELTA_METHOD.into(),
+                params: Some(
+                    serde_json::to_value(HttpRequestBodyDeltaNotification {
+                        request_id: params.request_id.clone(),
+                        seq,
+                        delta: bytes.to_vec().into(),
+                        done,
+                        error: None,
+                    })
+                    .unwrap(),
+                ),
+            })
+        };
+        // A body frame may be routed before the waiting request task observes headers.
+        write_jsonrpc_websocket(&mut first, delta(1, b"first", false)).await;
+        let headers = HttpRequestResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: Vec::new().into(),
+        };
+        write_jsonrpc_websocket(
+            &mut first,
+            JSONRPCMessage::Response(JSONRPCResponse {
+                id: request.id,
+                result: serde_json::to_value(&headers).unwrap(),
+            }),
+        )
+        .await;
+        write_jsonrpc_websocket(&mut first, delta(2, b"second", true)).await;
+        recovery.await.unwrap();
+        first.close(None).await.unwrap();
+        drop(first);
+        let mut second = accept_websocket(&listener).await;
+        reconnected.send(()).unwrap();
+        info.capabilities.http_header_env_vars = false;
+        complete_websocket_initialize_with_environment_info(
+            &mut second,
+            "executor-http",
+            Some("executor-http"),
+            Some(info),
+        )
+        .await;
+        let JSONRPCMessage::Request(request) = read_jsonrpc_websocket(&mut second).await else {
+            panic!("expected buffered HTTP request");
+        };
+        assert_eq!(request.method, HTTP_REQUEST_METHOD);
+        let params: HttpRequestParams = serde_json::from_value(request.params.unwrap()).unwrap();
+        assert!(params.headers.is_empty());
+        assert!(!params.stream_response);
+        write_jsonrpc_websocket(
+            &mut second,
+            JSONRPCMessage::Response(JSONRPCResponse {
+                id: request.id,
+                result: serde_json::to_value(HttpRequestResponse {
+                    body: b"buffered".to_vec().into(),
+                    ..headers
+                })
+                .unwrap(),
+            }),
+        )
+        .await;
+    });
+
+    let client = ExecServerClient::connect_websocket(RemoteExecServerConnectArgs::new(
+        url,
+        "executor-http-test".to_owned(),
+        HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
+    ))
+    .await?;
+    let mut params = HttpRequestParams {
+        method: "POST".into(),
+        url: "https://executor-only.invalid/mcp".into(),
+        headers: vec![HttpHeader {
+            name: "authorization".into(),
+            value: "Bearer ".into(),
+            value_env_var: Some("EXECUTOR_MCP_TEST_TOKEN".into()),
+        }],
+        body: None,
+        timeout_ms: None,
+        redirect_policy: HttpRedirectPolicy::Stop,
+        request_id: "caller-id".into(),
+        stream_response: false,
+    };
+    let (response, mut body) = client.http_request_stream(params.clone()).await?;
+    assert_eq!(response.status, 200);
+    assert_eq!(body.recv().await?, Some(b"first".to_vec()));
+    assert_eq!(body.recv().await?, Some(b"second".to_vec()));
+    assert_eq!(body.recv().await?, None);
+    recover.send(()).unwrap();
+
+    timeout(Duration::from_secs(5), reconnect_ready).await??;
+    let error = timeout(
+        Duration::from_secs(5),
+        client.http_request_stream(params.clone()),
+    )
+    .await?
+    .err()
+    .expect("the replacement must reject executor-side environment headers");
+    assert!(
+        error
+            .to_string()
+            .contains("does not support executor-side HTTP header environment variables")
+    );
+    params.headers.clear();
+    params.stream_response = true;
+    let response = client.http_request(params).await?;
+    assert_eq!(response.body.as_ref(), b"buffered");
+    server.await?;
+    Ok(())
+}
+
+#[test_case::test_case(Some(1), 1024 * 1024 + 1; "oversized")]
+#[test_case::test_case(Some(2), 1; "out_of_order")]
+#[test_case::test_case(None, 0; "disconnected")]
+#[tokio::test]
+async fn executor_http_invalid_body_is_a_transport_error(
+    seq: Option<u64>,
+    size: usize,
+) -> anyhow::Result<()> {
+    use ra_executor::protocol::{
+        HTTP_REQUEST_BODY_DELTA_METHOD, HTTP_REQUEST_METHOD, HttpRedirectPolicy,
+        HttpRequestBodyDeltaNotification, HttpRequestParams, HttpRequestResponse,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("ws://{}", listener.local_addr()?);
+    let (done, checked) = oneshot::channel();
+    let server = tokio::spawn(async move {
+        let mut ws = accept_websocket(&listener).await;
+        complete_websocket_initialize(&mut ws, "body-error", None).await;
+        let JSONRPCMessage::Request(request) = read_jsonrpc_websocket(&mut ws).await else {
+            panic!("expected HTTP request");
+        };
+        assert_eq!(request.method, HTTP_REQUEST_METHOD);
+        let params: HttpRequestParams = serde_json::from_value(request.params.unwrap()).unwrap();
+        write_jsonrpc_websocket(
+            &mut ws,
+            JSONRPCMessage::Response(JSONRPCResponse {
+                id: request.id,
+                result: serde_json::to_value(HttpRequestResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: Vec::new().into(),
+                })
+                .unwrap(),
+            }),
+        )
+        .await;
+        if let Some(seq) = seq {
+            write_jsonrpc_websocket(
+                &mut ws,
+                JSONRPCMessage::Notification(JSONRPCNotification {
+                    method: HTTP_REQUEST_BODY_DELTA_METHOD.into(),
+                    params: Some(
+                        serde_json::to_value(HttpRequestBodyDeltaNotification {
+                            request_id: params.request_id,
+                            seq,
+                            delta: vec![0; size].into(),
+                            done: true,
+                            error: None,
+                        })
+                        .unwrap(),
+                    ),
+                }),
+            )
+            .await;
+            checked.await.unwrap();
+        }
+        ws.close(None).await.unwrap();
+    });
+    let client = ExecServerClient::connect_websocket(RemoteExecServerConnectArgs::new(
+        url,
+        "body-error-test".into(),
+        HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
+    ))
+    .await?;
+    let (_, mut body) = client
+        .http_request_stream(HttpRequestParams {
+            method: "GET".into(),
+            url: "https://executor-only.invalid/".into(),
+            headers: Vec::new(),
+            body: None,
+            timeout_ms: None,
+            redirect_policy: HttpRedirectPolicy::Stop,
+            request_id: String::new(),
+            stream_response: true,
+        })
+        .await?;
+    assert!(matches!(
+        timeout(Duration::from_secs(2), body.recv()).await?,
+        Err(ExecServerError::HttpRequest(_))
+    ));
+    assert_eq!(body.recv().await?, None);
+    if seq.is_some() {
+        done.send(()).unwrap();
+    }
+    server.await?;
+    Ok(())
+}

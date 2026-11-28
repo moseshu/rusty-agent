@@ -916,7 +916,7 @@ fn initialize_error(error: ClientInitializeError) -> Error {
     match error {
         ClientInitializeError::JsonRpcError(error) => service_error(ServiceError::McpError(error)),
         #[cfg(feature = "http")]
-        ClientInitializeError::TransportError { error, .. } => http::helper_diagnostic(&error)
+        ClientInitializeError::TransportError { error, .. } => http::transport_diagnostic(&error)
             .unwrap_or_else(|| safe_error(ToolErrorKind::ExecutionFailed, "initialize failed")),
         _ => safe_error(ToolErrorKind::ExecutionFailed, "initialize failed"),
     }
@@ -939,6 +939,9 @@ fn service_error(error: ServiceError) -> Error {
                 format!("MCP server error {}: {}", error.code.0, error.message),
             )
         }
+        #[cfg(feature = "http")]
+        ServiceError::TransportSend(error) => http::transport_diagnostic(&error)
+            .unwrap_or_else(|| safe_error(ToolErrorKind::ExecutionFailed, "MCP request failed")),
         ServiceError::Timeout { .. } => safe_error(ToolErrorKind::Timeout, "MCP request timed out"),
         _ => safe_error(ToolErrorKind::ExecutionFailed, "MCP request failed"),
     }

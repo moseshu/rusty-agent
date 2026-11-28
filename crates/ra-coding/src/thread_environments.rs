@@ -119,13 +119,10 @@ pub(crate) struct ThreadExecutorHooks {
 }
 
 impl ThreadExecutorHooks {
-    pub(crate) async fn build(
+    pub(crate) async fn prepare_manager(
         config: &Config,
-        host: &crate::host::CodingHost,
-        runtime: &Arc<ProductHookRuntime>,
         ignore_user_config: bool,
-        environments: Option<&[TurnEnvironmentParams]>,
-    ) -> anyhow::Result<Arc<Self>> {
+    ) -> anyhow::Result<Arc<EnvironmentManager>> {
         let exe = config
             .codex_self_exe
             .clone()
@@ -139,12 +136,25 @@ impl ThreadExecutorHooks {
         } else {
             EnvironmentManager::prepare_from_codex_home(&config.codex_home).await?
         };
-        let manager = Arc::new(prepared.build(Some(paths), config.http_client_factory())?);
+        Ok(Arc::new(
+            prepared.build(Some(paths), config.http_client_factory())?,
+        ))
+    }
+
+    pub(crate) fn build(
+        config: &Config,
+        host: &crate::host::CodingHost,
+        runtime: &Arc<ProductHookRuntime>,
+        manager: Arc<EnvironmentManager>,
+        environments: Option<&[TurnEnvironmentParams]>,
+    ) -> anyhow::Result<Arc<Self>> {
         if let Some(environments) = environments {
             validate_local_selection(environments, host.workspace_root(), &manager)
                 .map_err(ra_protocol::frame::JsonRpcErrorObject::invalid_request)?;
         }
-        if environments.is_none() && manager.default_environment_ids() != ["local"] {
+        if environments.is_none()
+            && manager.default_environment_id() != Some(ra_executor::LOCAL_ENVIRONMENT_ID)
+        {
             anyhow::bail!(
                 "unsupported default environment selection: this product currently routes execution only to local"
             );

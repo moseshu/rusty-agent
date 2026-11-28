@@ -913,6 +913,27 @@ to a session grant if persistence fails. This does not implement the pending gen
 configuration hot-update capability. Refresh before initial startup now compares the startup
 deadline as well as identity, so the first connection uses the newly selected manager budget.
 
+### Streamable HTTP MCP through a configured executor
+
+A thread-owned coding MCP runtime resolves explicit non-local Streamable HTTP registrations
+against its executor registry. Set `environment_id` on the MCP server and register that executor
+in `environments.toml`. Model tool discovery and calls use the executor's `http/request` RPC,
+with response bodies streamed as `http/request/bodyDelta`. The executor dispatches all HTTP
+methods for that MCP connection, including SSE and session cleanup.
+
+For bearer credentials, the client sends an environment variable reference on executors that
+advertise `httpHeaderEnvVars`. The client checks capabilities for each RPC connection so a
+reconnection to an older executor uses the current credential policy. The executor-only policy
+requires this capability. Host-owned registrations can resolve a host bearer token for older
+executors. Startup HTTP requests carry the remaining MCP startup budget, and the client bounds
+the wait for headers and idle body reads. Guardian threads can connect to explicitly configured
+remote MCP servers using their inherited environment registry. Remote header helpers and remote
+stdio require further support.
+
+This slice supports explicit registrations with a local execution selection. Executor
+configuration and selected plugin MCP discovery, remote command selection, and the full
+Executor MCP acceptance suite are still pending.
+
 ### MCP server-initiated form and URL elicitation
 
 Servers in a thread-owned coding MCP runtime can request input over stdio or Streamable HTTP. The

@@ -841,6 +841,7 @@ impl PluginServices {
                 &snapshot.mcp_catalog,
                 user_file.as_ref(),
                 runtime.elicitation_owner.as_ref(),
+                runtime.remote_mcp.as_deref(),
             );
             async move {
                 let error = runtime

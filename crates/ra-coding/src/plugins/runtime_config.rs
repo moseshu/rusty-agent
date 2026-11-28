@@ -286,12 +286,14 @@ pub(crate) fn runtime_mcp_servers(
     catalog: &ra_mcp::ResolvedMcpCatalog,
     user_file: Option<&AbsolutePathBuf>,
     owner: Option<&Arc<crate::mcp::ElicitationOwner>>,
+    remote_mcp: Option<&ra_executor::EnvironmentManager>,
 ) -> crate::mcp::ProductMcpServers {
     let mut plan = crate::mcp::product_mcp_servers_with_owner(
         catalog,
         config.cwd.as_path(),
         &config.http_client_factory,
         owner,
+        remote_mcp,
     );
     if config.features.enabled(Feature::McpToolListChanged) {
         crate::mcp::configure_tool_list_refresh(&mut plan.servers);

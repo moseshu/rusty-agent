@@ -34,6 +34,7 @@ use sha2::{Digest, Sha256};
 
 use super::{McpServerConfig, live_tool_catalog::CatalogListing, tool_catalog_cache::CacheKey};
 
+mod executor_http;
 mod headers_helper_process;
 
 /// Source default for a server's startup handshake.
@@ -73,7 +74,7 @@ pub fn product_mcp_servers(
     local_process_cwd: &Path,
     http_client_factory: &ra_http::HttpClientFactory,
 ) -> ProductMcpServers {
-    product_mcp_servers_with_owner(catalog, local_process_cwd, http_client_factory, None)
+    product_mcp_servers_with_owner(catalog, local_process_cwd, http_client_factory, None, None)
 }
 
 pub(crate) fn product_mcp_servers_with_owner(
@@ -81,11 +82,19 @@ pub(crate) fn product_mcp_servers_with_owner(
     local_process_cwd: &Path,
     http_client_factory: &ra_http::HttpClientFactory,
     owner: Option<&Arc<super::ElicitationOwner>>,
+    remote_mcp: Option<&ra_executor::EnvironmentManager>,
 ) -> ProductMcpServers {
     let mut servers = Vec::new();
     let mut unavailable = Vec::new();
     for (name, server) in catalog.servers() {
-        match product_mcp_server(name, server, local_process_cwd, http_client_factory, owner) {
+        match product_mcp_server(
+            name,
+            server,
+            local_process_cwd,
+            http_client_factory,
+            owner,
+            remote_mcp,
+        ) {
             Ok(config) => servers.push(config),
             Err(error) => unavailable.push((name.to_owned(), error.to_string())),
         }
@@ -102,15 +111,26 @@ fn product_mcp_server(
     local_process_cwd: &Path,
     http_client_factory: &ra_http::HttpClientFactory,
     owner: Option<&Arc<super::ElicitationOwner>>,
+    remote_mcp: Option<&ra_executor::EnvironmentManager>,
 ) -> Result<McpServerConfig> {
     let config = server.config();
-    if !config.is_local_environment() {
-        return Err(Error::config(format!(
-            "MCP server `{name}` belongs to execution environment `{}`, which this registry does not connect",
-            config.environment_id
-        )));
-    }
-    if server.credential_policy() == McpCredentialPolicy::ExecutorOnly {
+    let environment = if config.is_local_environment() {
+        None
+    } else {
+        Some(remote_mcp.and_then(|manager| manager.get_environment(&config.environment_id))
+            .filter(|environment| environment.is_remote())
+            .ok_or_else(|| Error::config(format!(
+                "MCP server `{name}` belongs to execution environment `{}`, which this registry does not connect",
+                config.environment_id,
+            )))?)
+    };
+    let executor_only = server.credential_policy() == McpCredentialPolicy::ExecutorOnly;
+    if executor_only
+        && (environment.is_none()
+            || !matches!(&config.transport,
+        McpServerTransportConfig::StreamableHttp { env_http_headers, http_headers_helper: None, .. }
+            if env_http_headers.as_ref().is_none_or(HashMap::is_empty)))
+    {
         return Err(Error::config(format!(
             "Executor-only MCP server `{name}` requires a remote HTTP transport without host environment credentials or helpers"
         )));
@@ -135,7 +155,44 @@ fn product_mcp_server(
         Some(owner) => options.with_elicitation(owner.sender(name)),
         None => options,
     };
-    let runtime_server: Arc<dyn super::McpRuntimeServer> = match &config.transport {
+    let runtime_server = product_runtime_server(
+        name,
+        server,
+        environment,
+        local_process_cwd,
+        http_client_factory,
+        options,
+        startup_timeout,
+    )?;
+    let lifecycle =
+        McpServerManagerOptions::default().with_connect_timeout(Some(startup_timeout))?;
+    let mut registration = McpServerConfig::new(runtime_server)
+        .with_enabled(config.enabled)
+        .with_filter(filter)
+        .with_lifecycle_options(lifecycle)
+        .with_binding_options(binding_options)
+        .with_connection_identity(connection_identity(server, local_process_cwd));
+    registration.startup_readiness = config.startup_readiness;
+    registration.catalog_listing = Some(CatalogListing {
+        timeout: startup_timeout,
+        refresh_after_notification: false,
+    });
+    registration.shared_catalog_key =
+        tool_catalog_key(name, config, registration.connection_identity());
+    registration.product_policy = Some(Arc::new(super::approval::ProductMcpPolicy::new(server)));
+    Ok(registration)
+}
+
+fn product_runtime_server(
+    name: &str,
+    server: &ResolvedMcpServer,
+    environment: Option<Arc<ra_executor::Environment>>,
+    local_process_cwd: &Path,
+    http_client_factory: &ra_http::HttpClientFactory,
+    options: McpClientOptions,
+    startup_timeout: Duration,
+) -> Result<Arc<dyn super::McpRuntimeServer>> {
+    Ok(match &server.config().transport {
         McpServerTransportConfig::Stdio {
             command,
             args,
@@ -143,6 +200,11 @@ fn product_mcp_server(
             env_vars,
             cwd,
         } => {
+            if environment.is_some() {
+                return Err(Error::config(format!(
+                    "MCP server `{name}` requires remote stdio process support"
+                )));
+            }
             if let Some(remote) = env_vars.iter().find(|var| var.is_remote_source()) {
                 return Err(Error::config(format!(
                     "env_vars entry `{}` uses source `remote`, which requires remote MCP stdio",
@@ -168,8 +230,21 @@ fn product_mcp_server(
             http_headers,
             env_http_headers,
             http_headers_helper,
-        } => Arc::new(
-            McpServerStreamableHttp::new(
+        } => {
+            let params = if let Some(environment) = environment {
+                if http_headers_helper.is_some() {
+                    return Err(Error::config(
+                        "HTTP headers helpers require a local MCP environment",
+                    ));
+                }
+                executor_http::params(
+                    url,
+                    http_headers_with_env(http_headers.as_ref(), env_http_headers.as_ref()),
+                    environment,
+                    bearer_token_env_var.clone(),
+                    server.credential_policy(),
+                )
+            } else {
                 product_http_params(
                     url,
                     bearer_token_env_var.as_deref(),
@@ -179,30 +254,14 @@ fn product_mcp_server(
                     local_process_cwd,
                     http_client_factory,
                 )
-                // The source bounds connection setup by the startup timeout alone.
-                .with_timeout(startup_timeout),
+            };
+            Arc::new(
+                McpServerStreamableHttp::new(params.with_timeout(startup_timeout))
+                    .with_name(name)
+                    .with_options(options),
             )
-            .with_name(name)
-            .with_options(options),
-        ),
-    };
-    let lifecycle =
-        McpServerManagerOptions::default().with_connect_timeout(Some(startup_timeout))?;
-    let mut registration = McpServerConfig::new(runtime_server)
-        .with_enabled(config.enabled)
-        .with_filter(filter)
-        .with_lifecycle_options(lifecycle)
-        .with_binding_options(binding_options)
-        .with_connection_identity(connection_identity(server, local_process_cwd));
-    registration.startup_readiness = config.startup_readiness;
-    registration.catalog_listing = Some(CatalogListing {
-        timeout: startup_timeout,
-        refresh_after_notification: false,
-    });
-    registration.shared_catalog_key =
-        tool_catalog_key(name, config, registration.connection_identity());
-    registration.product_policy = Some(Arc::new(super::approval::ProductMcpPolicy::new(server)));
-    Ok(registration)
+        }
+    })
 }
 
 fn product_http_params(

@@ -110,7 +110,7 @@ impl CodingThreadHooks {
         config: &Config,
         host: &CodingHost,
         thread_id: SessionId,
-        ignore_user_config: bool,
+        manager: Arc<ra_executor::EnvironmentManager>,
         environments: Option<&[ra_protocol::server::protocol::TurnEnvironmentParams]>,
         role: crate::hooks::HookThreadRole,
     ) -> anyhow::Result<Self> {
@@ -141,10 +141,9 @@ impl CodingThreadHooks {
             config,
             host,
             &runtime,
-            ignore_user_config,
+            manager,
             environments,
-        )
-        .await?;
+        )?;
         runtime.set_executor_hook_sources(executor.clone());
         let startup_warnings = Mutex::new(runtime.startup_warnings());
         Ok(Self {
@@ -165,24 +164,23 @@ impl CodingThreadHooks {
         environments: Option<&[ra_protocol::server::protocol::TurnEnvironmentParams]>,
         role: crate::hooks::HookThreadRole,
     ) -> anyhow::Result<Self> {
+        let manager = crate::thread_environments::ThreadExecutorHooks::prepare_manager(
+            &config,
+            builder.ignores_user_config(),
+        )
+        .await?;
         let plugins = host.plugin_services().cloned();
         let mcp = match &plugins {
             Some(plugins) if host.mcp_runtime().is_none() => {
-                let mcp = ThreadConfigRefresh::build_mcp(&config, plugins).await?;
+                let mcp =
+                    ThreadConfigRefresh::build_mcp(&config, plugins, Some(Arc::clone(&manager)))
+                        .await?;
                 *host = host.clone().with_mcp_runtime(Arc::clone(&mcp));
                 Some(mcp)
             }
             _ => None,
         };
-        let hooks = Self::build(
-            &config,
-            host,
-            thread_id,
-            builder.ignores_user_config(),
-            environments,
-            role,
-        )
-        .await?;
+        let hooks = Self::build(&config, host, thread_id, manager, environments, role).await?;
         if let Some(plugins) = plugins {
             let refresh = Arc::new(ThreadConfigRefresh::new(
                 config,
@@ -264,7 +262,7 @@ impl CodingThreadHooks {
             config,
             host,
             thread_id,
-            false,
+            crate::thread_environments::ThreadExecutorHooks::prepare_manager(config, false).await?,
             None,
             crate::hooks::HookThreadRole::Root,
         )

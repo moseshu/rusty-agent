@@ -563,3 +563,329 @@ async fn reload_refreshes_configured_mcp_and_adopts_new_managed_restrictions() {
         assert_eq!(namespaces, expected, "{phase}");
     }
 }
+
+#[tokio::test]
+async fn configured_remote_mcp_discovers_and_calls_tools_through_the_executor() {
+    remote_mcp_round_trip(false, false).await;
+}
+
+#[tokio::test]
+async fn guardian_inherits_explicit_remote_mcp() {
+    remote_mcp_round_trip(true, false).await;
+}
+
+#[tokio::test]
+async fn host_owned_remote_mcp_resolves_host_credentials_for_a_legacy_executor() {
+    remote_mcp_round_trip(false, true).await;
+}
+
+async fn remote_mcp_round_trip(guardian: bool, legacy: bool) {
+    use futures::{SinkExt, StreamExt};
+    use ra_executor::protocol::{
+        HTTP_REQUEST_BODY_DELTA_METHOD, HTTP_REQUEST_METHOD, HttpHeader, HttpRedirectPolicy,
+        HttpRequestBodyDeltaNotification, HttpRequestParams, HttpRequestResponse, JSONRPCMessage,
+        JSONRPCNotification, JSONRPCResponse,
+    };
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let bearer_var = if legacy {
+        "PATH"
+    } else {
+        "EXECUTOR_MCP_FIXTURE_ONLY_TOKEN"
+    };
+    let executor = tokio::spawn(async move {
+        let mut initialize_budget = None;
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut websocket = tokio_tungstenite::accept_async(socket).await.unwrap();
+        while let Some(Ok(WsMessage::Text(text))) = websocket.next().await {
+            let JSONRPCMessage::Request(request) = serde_json::from_str(&text).unwrap() else {
+                continue;
+            };
+            if request.method == "initialize" {
+                websocket
+                    .send(WsMessage::Text(
+                        serde_json::to_string(&JSONRPCResponse {
+                            id: request.id,
+                            result: json!({"sessionId":"executor-mcp","environmentInfo":{
+                                "shell":{"name":"bash","path":"/bin/bash"},
+                                "capabilities":{"httpHeaderEnvVars":!legacy}
+                            }}),
+                        })
+                        .unwrap()
+                        .into(),
+                    ))
+                    .await
+                    .unwrap();
+                continue;
+            }
+            assert_eq!(request.method, HTTP_REQUEST_METHOD);
+            let params: HttpRequestParams =
+                serde_json::from_value(request.params.unwrap()).unwrap();
+            assert_eq!(params.url, "http://executor-only.invalid/mcp");
+            assert_eq!(params.redirect_policy, HttpRedirectPolicy::Stop);
+            assert!(params.stream_response);
+            let auth = params
+                .headers
+                .iter()
+                .filter(|header| header.name.eq_ignore_ascii_case("authorization"))
+                .collect::<Vec<_>>();
+            assert_eq!(auth.len(), 1);
+            if legacy {
+                assert!(auth[0].value_env_var.is_none());
+                assert!(auth[0].value == format!("Bearer {}", std::env::var(bearer_var).unwrap()));
+            } else {
+                assert_eq!(auth[0].value_env_var.as_deref(), Some(bearer_var));
+                assert_eq!(auth[0].value, "Bearer ");
+            }
+            let message = params.body.as_ref().map_or(Value::Null, |body| {
+                serde_json::from_slice(body.as_ref()).unwrap()
+            });
+            match message["method"].as_str() {
+                Some("initialize") => {
+                    let budget = params.timeout_ms.unwrap();
+                    assert!((1..=2000).contains(&budget));
+                    initialize_budget = Some(budget);
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                }
+                Some("notifications/initialized") => {
+                    let budget = params.timeout_ms.unwrap();
+                    assert!(budget > 0 && budget < initialize_budget.unwrap());
+                }
+                _ => assert_eq!(params.timeout_ms, None),
+            }
+            let (status, result) = match message["method"].as_str() {
+                Some("initialize") => (
+                    200,
+                    json!({
+                        "protocolVersion":"2025-11-25","capabilities":{"tools":{}},
+                        "serverInfo":{"name":"executor-only","version":"1"}
+                    }),
+                ),
+                Some("tools/list") => (
+                    200,
+                    json!({"tools":[{
+                        "name":"inspect","inputSchema":{"type":"object","properties":{}},
+                        "annotations":{"readOnlyHint":true}
+                    }]}),
+                ),
+                Some("tools/call") => {
+                    assert_eq!(message["params"]["name"], "inspect");
+                    (
+                        200,
+                        json!({"content":[{"type":"text","text":"returned by executor"}]}),
+                    )
+                }
+                Some("notifications/initialized") => (202, Value::Null),
+                None => (405, Value::Null),
+                method => panic!("unexpected MCP method {method:?}"),
+            };
+            let response = HttpRequestResponse {
+                status,
+                headers: vec![HttpHeader {
+                    name: "content-type".into(),
+                    value: "application/json".into(),
+                    value_env_var: None,
+                }],
+                body: Vec::new().into(),
+            };
+            websocket
+                .send(WsMessage::Text(
+                    serde_json::to_string(&JSONRPCResponse {
+                        id: request.id,
+                        result: serde_json::to_value(response).unwrap(),
+                    })
+                    .unwrap()
+                    .into(),
+                ))
+                .await
+                .unwrap();
+            let delta = HttpRequestBodyDeltaNotification {
+                request_id: params.request_id,
+                seq: 1,
+                delta: if status == 200 {
+                    serde_json::to_vec(&json!({"jsonrpc":"2.0","id":message["id"],"result":result}))
+                        .unwrap()
+                        .into()
+                } else {
+                    Vec::new().into()
+                },
+                done: true,
+                error: None,
+            };
+            websocket
+                .send(WsMessage::Text(
+                    serde_json::to_string(&JSONRPCNotification {
+                        method: HTTP_REQUEST_BODY_DELTA_METHOD.into(),
+                        params: Some(serde_json::to_value(delta).unwrap()),
+                    })
+                    .unwrap()
+                    .into(),
+                ))
+                .await
+                .unwrap();
+        }
+    });
+
+    let home = HooksHome::new();
+    std::fs::write(home.path("environments.toml"), format!(
+        "default = 'local'\ninclude_local = true\n[[environments]]\nid = 'remote'\nurl = '{url}'\n"
+    )).unwrap();
+    home.write_hooks(&format!(
+        r#"
+[mcp_servers.remote_probe]
+url = "http://executor-only.invalid/mcp"
+environment_id = "remote"
+bearer_token_env_var = "{bearer_var}"
+startup_timeout_sec = 2
+default_tools_approval_mode = "approve"
+"#,
+    ));
+    home.script
+        .push(Step::Respond(ModelResponse::new(vec![RunItem::new(
+            ItemId::new("executor-tool-call"),
+            RunItemKind::ToolCall(
+                ToolCall::new(CallId::new("executor-tool-call"), "inspect", json!({}))
+                    .with_namespace("mcp__remote_probe"),
+            ),
+        )])));
+    home.script.answer("done");
+    let (app, _) = app_with_plugins_and_source(&home, home.config_builder(), None).await;
+    let app = if guardian {
+        app.with_session_source(ra_protocol::server::SessionSource::Internal(
+            ra_protocol::server::InternalSessionSource::Guardian,
+        ))
+    } else {
+        app
+    };
+    let server = Server::run(app, home.store.clone());
+    let mut connection = server.connect(1).await;
+    let thread = server.call(
+        &mut connection,
+        "thread/start",
+        json!({"environments":[{"environmentId":"local","cwd":home.workspace.path().canonicalize().unwrap()}]}),
+    ).await["thread"]["id"].as_str().unwrap().to_owned();
+    server
+        .run_turn(&mut connection, &thread, "inspect the executor")
+        .await;
+    assert!(
+        serde_json::to_string(home.script.last_request().input())
+            .unwrap()
+            .contains("returned by executor")
+    );
+    executor.abort();
+}
+
+#[tokio::test]
+async fn executor_mcp_rejects_host_credentials_and_preserves_startup_diagnostics() {
+    use futures::{SinkExt, StreamExt};
+    use ra_coding::mcp::{CodingMcpRuntime, product_mcp_servers_with_executor_for_test};
+    use ra_executor::protocol::{JSONRPCMessage, JSONRPCResponse};
+    use ra_mcp::{McpServerRegistration, ResolvedMcpCatalog, tool::McpDiscoveryOptions};
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let (finished, finish) = tokio::sync::oneshot::channel();
+    let executor = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut websocket = tokio_tungstenite::accept_async(socket).await.unwrap();
+        tokio::pin!(finish);
+        loop {
+            let frame = tokio::select! {
+                biased;
+                frame = websocket.next() => frame,
+                _ = &mut finish => break,
+            };
+            let Some(Ok(frame)) = frame else {
+                break;
+            };
+            let WsMessage::Text(text) = frame else {
+                continue;
+            };
+            let JSONRPCMessage::Request(request) = serde_json::from_str(&text).unwrap() else {
+                continue;
+            };
+            assert_eq!(
+                request.method, "initialize",
+                "credentials must be refused before an HTTP request is sent"
+            );
+            websocket.send(WsMessage::Text(serde_json::to_string(&JSONRPCResponse {
+                id: request.id,
+                result: json!({"sessionId":"legacy-executor","environmentInfo":{
+                    "shell":{"name":"bash","path":"/bin/bash"},"capabilities":{"httpHeaderEnvVars":false}
+                }}),
+            }).unwrap().into())).await.unwrap();
+        }
+    });
+    let cwd = tempfile::tempdir().unwrap();
+    let manager = ra_executor::EnvironmentManager::create_for_tests(Some(url), None).await;
+    let mut catalog = ResolvedMcpCatalog::builder();
+    let config = |extra: Value| {
+        let mut value = json!({
+            "url":"http://executor-only.invalid/mcp",
+            "startup_timeout_sec":2
+        });
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        // Executor registrations can carry a programmatically assigned environment.
+        let mut config = serde_json::from_value::<ra_config::McpServerConfig>(value).unwrap();
+        config.environment_id = "remote".to_owned();
+        config
+    };
+    catalog.register(McpServerRegistration::from_executor_config(
+        "env_headers".into(),
+        config(json!({"env_http_headers":{"Authorization":"PATH"}})),
+    ));
+    catalog.register(McpServerRegistration::from_executor_config(
+        "helper".into(),
+        config(json!({"http_headers_helper":"should-never-run"})),
+    ));
+    catalog.register(McpServerRegistration::from_executor_config(
+        "executor_only".into(),
+        config(json!({"bearer_token_env_var":"PATH"})),
+    ));
+    catalog.register(McpServerRegistration::from_config(
+        "missing_host_token".into(),
+        config(json!({"bearer_token_env_var":"RA_TEST_EXECUTOR_MCP_ABSENT_36196F8C"})),
+    ));
+    assert!(std::env::var_os("RA_TEST_EXECUTOR_MCP_ABSENT_36196F8C").is_none());
+    let plan = product_mcp_servers_with_executor_for_test(&catalog.build(), cwd.path(), &manager);
+    assert_eq!(plan.unavailable.len(), 2, "{:?}", plan.unavailable);
+    for name in ["env_headers", "helper"] {
+        assert!(
+            plan.unavailable
+                .iter()
+                .any(|(server, message)| server == name
+                    && message.contains("without host environment credentials or helpers"))
+        );
+    }
+    let runtime = CodingMcpRuntime::new(plan.servers, McpDiscoveryOptions::new()).unwrap();
+    let statuses = runtime.connect_all().await.unwrap();
+    for (name, expected) in [
+        (
+            "executor_only",
+            "requires executor-side environment credential resolution",
+        ),
+        (
+            "missing_host_token",
+            "MCP bearer token environment variable is missing or empty",
+        ),
+    ] {
+        let status = statuses
+            .iter()
+            .find(|status| status.name() == name)
+            .unwrap();
+        let error = status.startup_error().unwrap();
+        assert!(error.contains(expected), "{name}: {error}");
+    }
+    runtime.shutdown().await.unwrap();
+    finished.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), executor)
+        .await
+        .unwrap()
+        .unwrap();
+}

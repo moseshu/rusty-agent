@@ -1,7 +1,7 @@
 // Adapted from openai/codex (Apache-2.0) @ 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052, modified.
 //! Native HTTP boundary for the SDK worker. Errors never retain requests, URLs or response bodies.
 
-use super::{McpHttpParams, headers_helper::HeadersHelper, safe_error};
+use super::{HttpExchangeDiagnostic, McpHttpParams, headers_helper::HeadersHelper, safe_error};
 use futures::{StreamExt, stream::BoxStream};
 use ra_core::error::{Result, ToolErrorKind};
 use reqwest::{
@@ -78,6 +78,7 @@ pub(super) struct HttpClient {
     default_headers: HeaderMap,
     params: McpHttpParams,
     bearer: Option<String>,
+    initialize_deadline: Option<Instant>,
     headers_helper: Option<Arc<HeadersHelper>>,
     pub(super) session: Arc<HttpSession>,
 }
@@ -89,6 +90,18 @@ impl HttpClient {
             return Err(safe_error(
                 ToolErrorKind::InvalidInput,
                 "invalid MCP HTTP URL",
+            ));
+        }
+        if params.exchange.is_some()
+            && (params.bearer_token_env_var.is_some()
+                || params.auth.is_some()
+                || params.headers_helper.is_some()
+                || params.client_factory.is_some()
+                || params.route_factory.is_some())
+        {
+            return Err(safe_error(
+                ToolErrorKind::InvalidInput,
+                "a custom MCP HTTP exchange owns transport and authentication",
             ));
         }
         if params.headers_helper.is_some()
@@ -131,9 +144,8 @@ impl HttpClient {
             })
             .transpose()?;
         crate::rustls_provider::ensure_rustls_crypto_provider();
-        let default_headers = headers.clone();
         let builder = reqwest::Client::builder()
-            .default_headers(headers)
+            .default_headers(headers.clone())
             .connect_timeout(params.timeout)
             .read_timeout(params.sse_read_timeout)
             .redirect(reqwest::redirect::Policy::none());
@@ -162,9 +174,10 @@ impl HttpClient {
         Ok(Self {
             client,
             routed,
-            default_headers,
+            default_headers: headers,
             params: params.clone(),
             bearer,
+            initialize_deadline: None,
             headers_helper: params
                 .headers_helper
                 .clone()
@@ -172,6 +185,11 @@ impl HttpClient {
             session: Arc::default(),
         })
     }
+    pub(super) fn with_initialize_deadline(mut self, deadline: Option<Instant>) -> Self {
+        self.initialize_deadline = deadline;
+        self
+    }
+
     async fn request(
         &self,
         method: Method,
@@ -285,21 +303,38 @@ impl HttpClient {
         client: &reqwest::Client,
         request: Request,
     ) -> HttpResult<Response> {
-        let Some(pool) = &self.routed else {
+        if self.params.exchange.is_none() && self.routed.is_none() {
             return client.execute(request).await.map_err(http_error);
-        };
-        // The routed pool does not see this client's default headers. Static headers fill only
-        // names the request does not set, as reqwest's defaults do, so session, hook and bearer
-        // values keep their precedence.
-        let mut headers = request.headers().clone();
+        }
+        // External transports do not see the request builder's client defaults.
+        let mut request = request;
+        let headers = request.headers_mut();
         for (name, value) in &self.default_headers {
             if !headers.contains_key(name) {
                 headers.insert(name.clone(), value.clone());
             }
         }
+        if let Some(exchange) = &self.params.exchange {
+            // The exchange owns connection setup, so the connect timeout does not bound it.
+            // As with the native client's read timeout, the read timeout bounds the wait for
+            // headers; handshake requests also carry their remaining initialization budget.
+            let header_timeout = request
+                .timeout()
+                .map_or(self.params.sse_read_timeout, |timeout| {
+                    (*timeout).min(self.params.sse_read_timeout)
+                });
+            let response = tokio::time::timeout(header_timeout, exchange(request))
+                .await
+                .map_err(|_| request_timeout())?
+                .map_err(exchange_error)?;
+            return exchange_response_with_read_timeout(response, self.params.sse_read_timeout);
+        }
+        let Some(pool) = &self.routed else {
+            return Err(failure("MCP HTTP route is unavailable"));
+        };
         let mut routed = pool
             .request(request.method().clone(), request.url().as_str())
-            .headers(headers);
+            .headers(request.headers().clone());
         if let Some(body) = request.body() {
             let body = body
                 .as_bytes()
@@ -334,16 +369,28 @@ impl HttpClient {
     ) -> HttpResult<StreamableHttpPostResponse> {
         let is_initialize = matches!(&message, ClientJsonRpcMessage::Request(request)
             if matches!(request.request, ClientRequest::InitializeRequest(_)));
+        let is_discover = matches!(&message, ClientJsonRpcMessage::Request(request)
+            if matches!(request.request, ClientRequest::DiscoverRequest(_)));
         let is_initialized = matches!(&message, ClientJsonRpcMessage::Notification(notification)
             if matches!(notification.notification, ClientNotification::InitializedNotification(_)));
         if is_initialized {
             self.session.state().headers.clone_from(&headers);
         }
         let send = async {
-            let request = self
+            let mut request = self
                 .request(Method::POST, &uri, session.as_deref(), headers)
                 .await?
                 .header(ACCEPT, "application/json, text/event-stream");
+            if self.params.exchange.is_some()
+                && (is_initialize || is_initialized || is_discover)
+                && let Some(deadline) = self.initialize_deadline
+            {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(request_timeout());
+                }
+                request = request.timeout(remaining);
+            }
             let response = self.send(request.json(&message)).await?;
             let status = response.status();
             let session_id = response
@@ -517,6 +564,49 @@ fn media_type(response: &Response) -> Option<String> {
         .next()
         .map(|media_type| media_type.trim().to_ascii_lowercase())
 }
+fn exchange_error(error: io::Error) -> StreamableHttpError<io::Error> {
+    if error.kind() == io::ErrorKind::TimedOut {
+        return request_timeout();
+    }
+    if let Some(diagnostic) = error
+        .into_inner()
+        .and_then(|source| source.downcast::<HttpExchangeDiagnostic>().ok())
+    {
+        return StreamableHttpError::Client(io::Error::other(*diagnostic));
+    }
+    failure("MCP HTTP exchange failed")
+}
+
+fn exchange_response_with_read_timeout(
+    response: Response,
+    inactivity: Duration,
+) -> HttpResult<Response> {
+    let mut builder = http::Response::builder()
+        .status(response.status())
+        .version(response.version());
+    if let Some(headers) = builder.headers_mut() {
+        headers.clone_from(response.headers());
+    }
+    let chunks = futures::stream::try_unfold(
+        response.bytes_stream().boxed(),
+        move |mut chunks| async move {
+            match tokio::time::timeout(inactivity, chunks.next()).await {
+                Ok(Some(Ok(chunk))) => Ok(Some((chunk, chunks))),
+                Ok(Some(Err(_))) => Err(io::Error::other("MCP HTTP exchange response failed")),
+                Ok(None) => Ok(None),
+                Err(_) => Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "MCP HTTP response read timed out",
+                )),
+            }
+        },
+    );
+    builder
+        .body(reqwest::Body::wrap_stream(chunks))
+        .map(Response::from)
+        .map_err(|_| failure("MCP HTTP response adaptation failed"))
+}
+
 fn request_timeout() -> StreamableHttpError<io::Error> {
     StreamableHttpError::Client(io::Error::new(
         io::ErrorKind::TimedOut,

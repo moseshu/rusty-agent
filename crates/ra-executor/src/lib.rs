@@ -1,4 +1,4 @@
-//! Environment-owned filesystem access, capability discovery and executor transport.
+//! Environment-owned filesystem access, HTTP, capability discovery and executor transport.
 //!
 //! **Stability**: `Internal`. These operations preserve the pinned executor contract.
 
@@ -59,7 +59,7 @@ mod error;
 mod local_environment_info;
 mod remote_file_system;
 mod shell_environment;
-pub use client::ExecServerClient;
+pub use client::{ExecServerClient, HttpResponseBodyStream};
 pub use client_api::{ExecServerClientConnectOptions, RemoteExecServerConnectArgs};
 pub use environment::{
     ConnectionAttemptOutcome, Environment, EnvironmentConnectionState, EnvironmentManager,

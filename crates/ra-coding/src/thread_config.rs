@@ -111,9 +111,10 @@ impl ThreadConfigRefresh {
     pub(crate) async fn build_mcp(
         config: &Config,
         plugins: &PluginServices,
+        remote_mcp: Option<Arc<ra_executor::EnvironmentManager>>,
     ) -> ra_core::error::Result<Arc<CodingMcpRuntime>> {
         let owner = Arc::new(crate::mcp::ElicitationOwner::default());
-        let plan = mcp_plan(config, plugins, Some(&owner)).await;
+        let plan = mcp_plan(config, plugins, Some(&owner), remote_mcp.as_deref()).await;
         let naming = if config.prefix_mcp_tool_names() {
             McpToolNaming::Namespaced
         } else {
@@ -123,6 +124,7 @@ impl ThreadConfigRefresh {
             plan.servers,
             McpDiscoveryOptions::new().with_naming(naming),
             Some(owner),
+            remote_mcp,
         )
     }
 
@@ -170,7 +172,13 @@ impl ThreadConfigRefresh {
             let plan = match &self.mcp {
                 Some(mcp) if reload || refresh_sources => Some((
                     mcp,
-                    mcp_plan(&config, &self.plugins, mcp.elicitation_owner.as_ref()).await,
+                    mcp_plan(
+                        &config,
+                        &self.plugins,
+                        mcp.elicitation_owner.as_ref(),
+                        mcp.remote_mcp.as_deref(),
+                    )
+                    .await,
                 )),
                 _ => None,
             };
@@ -225,6 +233,7 @@ async fn mcp_plan(
     config: &Config,
     plugins: &PluginServices,
     owner: Option<&Arc<crate::mcp::ElicitationOwner>>,
+    remote_mcp: Option<&ra_executor::EnvironmentManager>,
 ) -> ProductMcpServers {
     let config = config.plugin_runtime_config();
     let outcome = plugins
@@ -247,6 +256,7 @@ async fn mcp_plan(
         &catalog,
         user_file.as_ref(),
         owner,
+        remote_mcp,
     );
     for (server, reason) in &plan.unavailable {
         tracing::warn!(%server, %reason, "MCP server is unavailable in the thread runtime");

@@ -105,6 +105,21 @@ pub(crate) fn configure_approval_sources(
 mod startup;
 pub(crate) use product::product_mcp_servers_with_owner;
 pub use product::{ProductMcpServers, product_mcp_servers};
+#[cfg(feature = "test-api")]
+#[doc(hidden)]
+pub fn product_mcp_servers_with_executor_for_test(
+    catalog: &ra_mcp::ResolvedMcpCatalog,
+    cwd: &std::path::Path,
+    manager: &ra_executor::EnvironmentManager,
+) -> ProductMcpServers {
+    product_mcp_servers_with_owner(
+        catalog,
+        cwd,
+        manager.http_client_factory(),
+        None,
+        Some(manager),
+    )
+}
 use startup::{DeferredClient, startup_error_display};
 
 /// A configured server whose current initialized session can be captured for a model call.
@@ -289,6 +304,7 @@ struct EntryState {
 /// The host must await shutdown while its Tokio runtime is still alive.
 pub struct CodingMcpRuntime {
     pub(crate) elicitation_owner: Option<Arc<ElicitationOwner>>,
+    pub(crate) remote_mcp: Option<Arc<ra_executor::EnvironmentManager>>,
     // Readers capture one published set; replacement publishes a new one under `registry`.
     entries: std::sync::RwLock<Arc<Vec<Arc<Entry>>>>,
     changes: broadcast::Sender<McpServerStatus>,
@@ -301,13 +317,14 @@ pub struct CodingMcpRuntime {
 impl CodingMcpRuntime {
     /// Creates a name-addressed product registry; duplicates fail before any connection opens.
     pub fn new(configs: Vec<McpServerConfig>, discovery: McpDiscoveryOptions) -> Result<Arc<Self>> {
-        Self::new_with_owner(configs, discovery, None)
+        Self::new_with_owner(configs, discovery, None, None)
     }
 
     pub(crate) fn new_with_owner(
         configs: Vec<McpServerConfig>,
         discovery: McpDiscoveryOptions,
         elicitation_owner: Option<Arc<ElicitationOwner>>,
+        remote_mcp: Option<Arc<ra_executor::EnvironmentManager>>,
     ) -> Result<Arc<Self>> {
         validate_configs(&configs)?;
         let (changes, _) = broadcast::channel(256);
@@ -318,6 +335,7 @@ impl CodingMcpRuntime {
             .collect();
         Ok(Arc::new(Self {
             elicitation_owner,
+            remote_mcp,
             entries: std::sync::RwLock::new(Arc::new(entries)),
             changes,
             discovery,

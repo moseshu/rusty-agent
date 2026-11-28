@@ -396,6 +396,7 @@ where
 }
 
 pub struct RpcClient {
+    pub(crate) http_header_env_vars: tokio::sync::OnceCell<bool>,
     write_tx: mpsc::Sender<JSONRPCMessage>,
     pending: Arc<StdMutex<HashMap<RequestId, PendingRequest>>>,
     #[allow(
@@ -485,6 +486,7 @@ impl RpcClient {
 
         (
             Self {
+                http_header_env_vars: tokio::sync::OnceCell::new(),
                 write_tx,
                 pending,
                 inbound_request_ids: Arc::new(StdMutex::new(HashSet::new())),

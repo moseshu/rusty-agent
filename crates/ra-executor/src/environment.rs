@@ -499,6 +499,25 @@ impl Environment {
             None => Ok(crate::local_environment_info::local_environment_info()),
         }
     }
+    /// Sends HTTP through this remote executor without using the host network or environment.
+    pub async fn http_request_stream(
+        &self,
+        params: crate::protocol::HttpRequestParams,
+    ) -> Result<
+        (
+            crate::protocol::HttpRequestResponse,
+            crate::HttpResponseBodyStream,
+        ),
+        ExecServerError,
+    > {
+        let client = self.remote_client.as_ref().ok_or_else(|| {
+            ExecServerError::Protocol(
+                "executor-owned HTTP requires a remote environment".to_owned(),
+            )
+        })?;
+        client.get().await?.http_request_stream(params).await
+    }
+
     pub fn cached_executor_registration_id(&self) -> Option<String> {
         self.remote_client
             .as_ref()

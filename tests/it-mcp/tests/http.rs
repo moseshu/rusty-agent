@@ -1052,3 +1052,105 @@ async fn server_elicitation_replies_over_http_while_the_tool_stream_is_open() {
     client.cleanup().await.unwrap();
     task.abort();
 }
+
+#[tokio::test]
+async fn http_exchange_does_not_expose_unrecognized_transport_errors() {
+    let error = McpClient::connect_http(
+        "private",
+        McpHttpParams::new("https://example.invalid/mcp")
+            .with_http_exchange(|_| async { Err(std::io::Error::other("secret header and URL")) }),
+        McpClientOptions::default(),
+    )
+    .await
+    .err()
+    .expect("the exchange fails");
+    assert!(!format!("{error:?} {error}").contains("secret header and URL"));
+}
+
+#[tokio::test]
+async fn http_exchange_applies_header_and_body_read_timeouts() {
+    use ra_mcp::client::http::reqwest;
+
+    let short = Duration::from_millis(25);
+    let long = Duration::from_secs(5);
+    // The exchange owns connection setup, so only the read timeout bounds headers and body.
+    for delay_body in [false, true] {
+        let params = McpHttpParams::new("https://example.invalid/mcp")
+            .with_timeout(long)
+            .with_sse_read_timeout(short)
+            .with_http_exchange(move |_| async move {
+                if !delay_body {
+                    return std::future::pending().await;
+                }
+                let body = reqwest::Body::wrap_stream(futures::stream::pending::<
+                    std::io::Result<Vec<u8>>,
+                >());
+                Ok(reqwest::Response::from(
+                    axum::http::Response::builder()
+                        .header("content-type", "application/json")
+                        .body(body)
+                        .unwrap(),
+                ))
+            });
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            McpClient::connect_http(
+                "slow",
+                params,
+                McpClientOptions::default().with_session_timeout(None),
+            ),
+        )
+        .await
+        .expect("HTTP read inactivity must end the request independently of session timeouts");
+        assert!(result.is_err());
+    }
+}
+
+#[tokio::test]
+async fn http_exchange_waits_past_the_connect_timeout_for_slow_response_headers() {
+    use ra_mcp::client::http::reqwest;
+
+    let fixture = Server::new().await;
+    let forward = reqwest::Client::new();
+    let exchange = |read_timeout: Duration| {
+        let forward = forward.clone();
+        fixture
+            .params()
+            .with_timeout(Duration::from_millis(50))
+            .with_sse_read_timeout(read_timeout)
+            .with_http_exchange(move |request| {
+                let forward = forward.clone();
+                async move {
+                    forward
+                        .execute(request)
+                        .await
+                        .map_err(std::io::Error::other)
+                }
+            })
+    };
+    let patient = McpClient::connect_http(
+        "patient",
+        exchange(Duration::from_secs(5)),
+        McpClientOptions::default(),
+    )
+    .await
+    .unwrap();
+    let impatient = McpClient::connect_http(
+        "impatient",
+        exchange(Duration::from_millis(100)),
+        McpClientOptions::default(),
+    )
+    .await
+    .unwrap();
+    // Servers that answer in JSON send headers only once the request completes.
+    fixture.state.behavior.lock().unwrap().request_delay = Duration::from_millis(300);
+    patient
+        .list_tools()
+        .await
+        .expect("a request may wait past the connect timeout for its response headers");
+    let error = impatient
+        .list_tools()
+        .await
+        .expect_err("the read timeout still bounds the wait for response headers");
+    assert!(error.to_string().contains("timed out"), "{error}");
+}
