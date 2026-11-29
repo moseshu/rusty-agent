@@ -4,6 +4,9 @@ use ra_coding::plugins::{PluginConfigManager, PluginServices};
 use ra_coding::skills::HostSkillsService;
 use ra_paths::AbsolutePathBuf;
 
+#[path = "refresh/selected_local_mcp.rs"]
+mod selected_local_mcp;
+
 fn absolute(path: &Path) -> AbsolutePathBuf {
     AbsolutePathBuf::from_absolute_path(path).unwrap()
 }
@@ -610,8 +613,8 @@ async fn executor_mcp_requirements_only_restrict_executor_declarations() {
 }
 
 #[tokio::test]
-async fn executor_plugin_discovery_requires_the_feature_for_unrestricted_reads() {
-    remote_mcp_round_trip(RemoteMcpSource::FeatureDisabled, false, false).await;
+async fn executor_plugin_mcp_uses_direct_reads_when_batch_discovery_is_disabled() {
+    remote_mcp_round_trip(RemoteMcpSource::DirectPlugin, false, false).await;
 }
 
 #[tokio::test]
@@ -638,7 +641,7 @@ enum RemoteMcpSource {
     Failed,
     ExecutorRequirements,
     DefaultSelection,
-    FeatureDisabled,
+    DirectPlugin,
     Sandboxed,
     NoSandbox,
 }
@@ -658,7 +661,7 @@ impl RemoteMcpSource {
     fn selects_plugin(self) -> bool {
         matches!(
             self,
-            Self::Plugin | Self::Failed | Self::FeatureDisabled | Self::Sandboxed | Self::NoSandbox
+            Self::Plugin | Self::Failed | Self::DirectPlugin | Self::Sandboxed | Self::NoSandbox
         )
     }
 
@@ -728,7 +731,7 @@ async fn remote_mcp_round_trip(source: RemoteMcpSource, guardian: bool, legacy: 
     std::fs::write(home.path("environments.toml"), environments_config).unwrap();
     let feature = !matches!(
         source,
-        RemoteMcpSource::FeatureDisabled | RemoteMcpSource::Sandboxed | RemoteMcpSource::NoSandbox
+        RemoteMcpSource::DirectPlugin | RemoteMcpSource::Sandboxed | RemoteMcpSource::NoSandbox
     );
     let mut config =
         format!("[features]\nplugins = true\nexecutor_capability_discovery = {feature}\n");
@@ -764,9 +767,7 @@ url = "http://executor-denied.invalid/mcp"
     let denied = (legacy && source == RemoteMcpSource::Plugin)
         || matches!(
             source,
-            RemoteMcpSource::Unselected
-                | RemoteMcpSource::FeatureDisabled
-                | RemoteMcpSource::NoSandbox
+            RemoteMcpSource::Unselected | RemoteMcpSource::NoSandbox
         );
     if !denied {
         let extra = match source {
@@ -870,10 +871,7 @@ url = "http://executor-denied.invalid/mcp"
         )
         .await;
     let servers = status["data"].as_array().unwrap();
-    if matches!(
-        source,
-        RemoteMcpSource::FeatureDisabled | RemoteMcpSource::NoSandbox
-    ) {
+    if source == RemoteMcpSource::NoSandbox {
         assert!(servers.is_empty(), "{servers:?}");
     } else {
         let probe = servers
@@ -887,11 +885,23 @@ url = "http://executor-denied.invalid/mcp"
         }
         assert_eq!(
             probe["pluginId"],
-            if matches!(source, RemoteMcpSource::Plugin | RemoteMcpSource::Sandboxed) {
+            if matches!(
+                source,
+                RemoteMcpSource::Plugin
+                    | RemoteMcpSource::DirectPlugin
+                    | RemoteMcpSource::Sandboxed
+            ) {
                 json!("executor-demo@test")
             } else {
                 Value::Null
             },
+        );
+    }
+    if source == RemoteMcpSource::DirectPlugin {
+        assert_eq!(
+            servers.len(),
+            1,
+            "remote stdio is outside the HTTP projection"
         );
     }
     if source == RemoteMcpSource::Failed {
@@ -940,6 +950,18 @@ url = "http://executor-denied.invalid/mcp"
     assert_eq!(
         discovery_calls(ra_executor::CAPABILITY_ROOTS_DISCOVER_METHOD),
         usize::from(source.discovers_plugin())
+    );
+    assert_eq!(
+        discovery_calls(ra_executor::FS_GET_METADATA_METHOD) > 0,
+        source == RemoteMcpSource::DirectPlugin,
+    );
+    assert_eq!(
+        discovery_calls(ra_executor::FS_READ_FILE_METHOD),
+        if source == RemoteMcpSource::DirectPlugin {
+            2
+        } else {
+            0
+        },
     );
     if source == RemoteMcpSource::DefaultSelection {
         server
@@ -997,7 +1019,11 @@ url = "http://executor-denied.invalid/mcp"
         assert_eq!(status["data"][0]["runtimeStatus"], "disabled");
         assert_eq!(discovery_calls(ENVIRONMENT_CONFIG_READ_METHOD), 1);
     }
-    if source == RemoteMcpSource::Plugin && !legacy {
+    if matches!(
+        source,
+        RemoteMcpSource::Plugin | RemoteMcpSource::DirectPlugin
+    ) && !legacy
+    {
         let other = server
             .call(
                 &mut connection,
@@ -1048,7 +1074,7 @@ url = "http://executor-denied.invalid/mcp"
         );
         assert_eq!(
             discovery_calls(ra_executor::CAPABILITY_ROOTS_DISCOVER_METHOD),
-            1
+            usize::from(source.discovers_plugin())
         );
         home.script.answer("reselected");
         server
@@ -1070,8 +1096,49 @@ url = "http://executor-denied.invalid/mcp"
                 .any(|tool| tool.namespace() == Some("mcp__remote_probe"))
         );
         assert_eq!(discovery_calls(ENVIRONMENT_CONFIG_READ_METHOD), 3);
+        if source == RemoteMcpSource::DirectPlugin {
+            assert_eq!(
+                discovery_calls(ra_executor::CAPABILITY_ROOTS_DISCOVER_METHOD),
+                0
+            );
+            assert_eq!(discovery_calls(ra_executor::FS_READ_FILE_METHOD), 2);
+        }
     }
     executor.abort();
+}
+
+fn direct_plugin_files(method: &str, params: &Value, root: &str, bearer_var: &str) -> Value {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    assert!(params["sandbox"].is_null());
+    let path = params["path"].as_str().unwrap();
+    let manifest = format!("{root}/.codex-plugin/plugin.json");
+    let config = format!("{root}/executor.mcp.json");
+    if method == ra_executor::FS_GET_METADATA_METHOD {
+        return json!({
+            "isDirectory":path == root,
+            "isFile":path == manifest || path == config,
+            "isSymlink":false,
+            "size":0,
+            "createdAtMs":0,
+            "modifiedAtMs":0
+        });
+    }
+    let contents = if path == manifest {
+        json!({"name":"executor-demo","mcpServers":"./executor.mcp.json"})
+    } else {
+        assert_eq!(path, config);
+        json!({"mcpServers":{
+            "remote_probe":{
+                "url":"http://executor-only.invalid/mcp",
+                "bearer_token_env_var":bearer_var,
+                "startup_timeout_sec":2,
+                "default_tools_approval_mode":"approve"
+            },
+            "remote_stdio":{"command":"unused-remote-command"}
+        }})
+    };
+    json!({"dataBase64":STANDARD.encode(contents.to_string())})
 }
 
 async fn serve_remote_mcp(
@@ -1195,6 +1262,16 @@ default_tools_approval_mode = "approve"
                     "requirements":{"layers":requirements,"cloudInsertionIndex":0}
                 }))
             }
+            ra_executor::FS_GET_METADATA_METHOD | ra_executor::FS_READ_FILE_METHOD => {
+                assert!(!guardian);
+                assert_eq!(source, RemoteMcpSource::DirectPlugin);
+                Some(direct_plugin_files(
+                    &request.method,
+                    request.params.as_ref().unwrap(),
+                    source.plugin_uri(),
+                    bearer_var,
+                ))
+            }
             ra_executor::CAPABILITY_ROOTS_DISCOVER_METHOD => {
                 assert!(!guardian, "Guardian must not discover executor plugins");
                 assert!(source.discovers_plugin());
@@ -1266,9 +1343,7 @@ default_tools_approval_mode = "approve"
         assert_eq!(request.method, HTTP_REQUEST_METHOD);
         assert!(!matches!(
             source,
-            RemoteMcpSource::Unselected
-                | RemoteMcpSource::FeatureDisabled
-                | RemoteMcpSource::NoSandbox
+            RemoteMcpSource::Unselected | RemoteMcpSource::NoSandbox
         ));
         let params: HttpRequestParams = serde_json::from_value(request.params.unwrap()).unwrap();
         let path = params

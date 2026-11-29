@@ -148,6 +148,23 @@ pub(super) fn environment_path(
     }
 }
 
+pub(super) fn capability_discovery_requires_sandbox(
+    environments: &[TurnEnvironmentParams],
+    permissions: &PermissionProfile,
+) -> bool {
+    let policy = permissions.file_system_sandbox_policy();
+    environments.iter().any(|selection| {
+        let convention = if selection.environment_id == LOCAL_ENVIRONMENT_ID {
+            Some(ra_paths::PathConvention::native())
+        } else {
+            environment_path(&selection.cwd)
+                .ok()
+                .and_then(|path| path.infer_path_convention())
+        };
+        !policy.has_full_disk_read_access_for_convention(convention)
+    })
+}
+
 /// One thread owns the capability cache used by both the catalog and hooks.
 pub(crate) struct ThreadCapabilityDiscovery {
     pub(crate) manager: Arc<EnvironmentManager>,
@@ -173,17 +190,7 @@ impl ThreadCapabilityDiscovery {
         selected_roots: &[SelectedCapabilityRoot],
         permissions: &PermissionProfile,
     ) -> Option<ExecutorCapabilityDiscoverySnapshot> {
-        let policy = permissions.file_system_sandbox_policy();
-        let restricted = environments.iter().any(|selection| {
-            let convention = if selection.environment_id == LOCAL_ENVIRONMENT_ID {
-                Some(ra_paths::PathConvention::native())
-            } else {
-                environment_path(&selection.cwd)
-                    .ok()
-                    .and_then(|path| path.infer_path_convention())
-            };
-            !policy.has_full_disk_read_access_for_convention(convention)
-        });
+        let restricted = capability_discovery_requires_sandbox(environments, permissions);
         if selected_roots.is_empty()
             || (!restricted
                 && !config

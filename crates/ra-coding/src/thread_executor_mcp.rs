@@ -8,7 +8,7 @@ use std::{
 };
 
 use ra_config::{Feature, McpServerConfig, McpServerDisabledReason, McpServerTransportConfig};
-use ra_executor::LOCAL_ENVIRONMENT_ID;
+use ra_executor::{ExecutorCapabilityDiscoverySnapshotEntry, LOCAL_ENVIRONMENT_ID};
 use ra_filesystem::models::PermissionProfile;
 use ra_mcp::{
     McpCatalogBuilder, McpEnvironmentAuthority, McpPluginAttribution, McpServerRegistration,
@@ -21,10 +21,13 @@ use ra_protocol::server::protocol::{
 use crate::{
     config::Config,
     plugins::{
-        PluginRuntimeConfig, apply_configured_plugin_mcp_server_policies,
-        manifest::parse_plugin_manifest_uri, model::PluginManifestMcpServers,
+        ExecutorPluginProvider, PluginMcpProvider, PluginRuntimeConfig,
+        apply_configured_plugin_mcp_server_policies, manifest::parse_plugin_manifest_uri,
+        model::PluginManifestMcpServers,
     },
-    thread_environments::{ThreadCapabilityDiscovery, environment_path},
+    thread_environments::{
+        ThreadCapabilityDiscovery, capability_discovery_requires_sandbox, environment_path,
+    },
 };
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -44,10 +47,9 @@ impl ExecutorMcpSelection {
             .iter()
             .filter(|root| {
                 let CapabilityRootLocation::Environment { environment_id, .. } = &root.location;
-                environment_id != LOCAL_ENVIRONMENT_ID
-                    && environments
-                        .iter()
-                        .any(|environment| &environment.environment_id == environment_id)
+                environments
+                    .iter()
+                    .any(|environment| &environment.environment_id == environment_id)
             })
             .cloned()
             .collect();
@@ -61,11 +63,21 @@ impl ExecutorMcpSelection {
 
 pub(crate) struct ThreadMcpDiscovery {
     capabilities: Arc<ThreadCapabilityDiscovery>,
+    direct_plugins: tokio::sync::Mutex<Vec<(SelectedCapabilityRoot, Option<DirectPluginMcp>)>>,
+}
+
+#[derive(Clone)]
+struct DirectPluginMcp {
+    display_name: String,
+    servers: Vec<(String, McpServerConfig)>,
 }
 
 impl ThreadMcpDiscovery {
     pub(crate) fn new(capabilities: Arc<ThreadCapabilityDiscovery>) -> Self {
-        Self { capabilities }
+        Self {
+            capabilities,
+            direct_plugins: tokio::sync::Mutex::new(Vec::new()),
+        }
     }
 
     pub(crate) async fn project(
@@ -182,6 +194,21 @@ impl ThreadMcpDiscovery {
             })
             .cloned()
             .collect();
+        if roots.is_empty() {
+            return;
+        }
+        if !config
+            .features
+            .enabled(Feature::ExecutorCapabilityDiscovery)
+            && !capability_discovery_requires_sandbox(
+                &selection.environments,
+                &selection.permissions,
+            )
+        {
+            self.register_plugins_directly(plugin_config, &roots, builder)
+                .await;
+            return;
+        }
         let snapshot = tokio::time::timeout(
             Duration::from_secs(10),
             self.capabilities.snapshot(
@@ -201,65 +228,147 @@ impl ThreadMcpDiscovery {
             }
         };
         for (order, entry) in snapshot.roots().iter().enumerate() {
-            let root = &entry.selected_root;
-            let discovery = match &entry.result {
-                Ok(discovery) => discovery,
-                Err(error) => {
-                    tracing::warn!(root_id = %root.id, %error, "failed to discover selected executor plugin");
-                    continue;
-                }
-            };
-            for warning in &discovery.warnings {
-                tracing::warn!(root_id = %root.id, %warning, "executor capability discovery warning");
-            }
-            if let Some(error) = &discovery.error {
-                tracing::warn!(root_id = %root.id, %error, "executor capability discovery failed");
+            register_discovered_plugin(plugin_config, builder, order, entry);
+        }
+    }
+
+    // Codex can resolve explicitly selected packages without the optional capability scan.
+    async fn register_plugins_directly(
+        &self,
+        config: &PluginRuntimeConfig,
+        roots: &[SelectedCapabilityRoot],
+        builder: &mut McpCatalogBuilder,
+    ) {
+        let provider = ExecutorPluginProvider::new(Arc::clone(&self.capabilities.manager));
+        let mut cache = self.direct_plugins.lock().await;
+        let mut seen = HashSet::new();
+        for (order, root) in roots.iter().enumerate() {
+            if !seen.insert(&root.id) {
                 continue;
             }
-            let Some(files) = &discovery.plugin else {
-                continue;
+            let metadata = if let Some((_, metadata)) =
+                cache.iter().find(|(cached, _)| cached == root)
+            {
+                metadata.clone()
+            } else {
+                let resolved = match provider.resolve_bound(root).await {
+                    Ok(resolved) => resolved,
+                    Err(error) => {
+                        tracing::warn!(root_id = %root.id, %error, "failed to resolve selected executor plugin");
+                        continue;
+                    }
+                };
+                let metadata = if let Some(plugin) = resolved {
+                    let servers = PluginMcpProvider.load(&plugin).await.unwrap_or_else(|error| {
+                        tracing::warn!(root_id = %root.id, %error, "failed to load selected executor plugin MCP config");
+                        Vec::new()
+                    });
+                    Some(DirectPluginMcp {
+                        display_name: plugin.plugin().manifest().display_name().to_owned(),
+                        servers,
+                    })
+                } else {
+                    None
+                };
+                cache.push((root.clone(), metadata.clone()));
+                metadata
             };
-            let Ok(manifest) = parse_plugin_manifest_uri(
-                &discovery.path,
-                &files.manifest.path,
-                &files.manifest.contents,
-            ) else {
-                tracing::warn!(root_id = %root.id, "ignoring invalid executor plugin manifest");
-                continue;
-            };
-            let Some(contents) =
-                plugin_mcp_config_contents(&root.id, manifest.paths.mcp_servers.as_ref(), files)
-            else {
-                continue;
-            };
-            let CapabilityRootLocation::Environment { environment_id, .. } = &root.location;
-            let Ok(parsed) =
-                parse_executor_plugin_mcp_config(&discovery.path, contents, environment_id)
-            else {
-                tracing::warn!(root_id = %root.id, "ignoring invalid executor plugin MCP config");
-                continue;
-            };
-            for error in parsed.errors {
-                tracing::warn!(root_id = %root.id, server = error.name, "ignoring invalid executor plugin MCP server");
+            if let Some(metadata) = metadata {
+                register_plugin_servers(
+                    config,
+                    builder,
+                    root,
+                    &metadata.display_name,
+                    order,
+                    metadata.servers,
+                );
             }
-            let mut servers = parsed.servers.into_iter().collect();
-            apply_plugin_policy(plugin_config, &root.id, &mut servers);
-            let attribution =
-                McpPluginAttribution::new(root.id.clone(), manifest.display_name().to_owned());
-            for (name, server) in servers {
-                if matches!(
-                    &server.transport,
-                    McpServerTransportConfig::StreamableHttp { .. }
-                ) {
-                    builder.register(McpServerRegistration::from_selected_plugin(
-                        name,
-                        attribution.clone(),
-                        order,
-                        environment_id,
-                        server,
-                    ));
-                }
-            }
+        }
+    }
+}
+
+fn register_discovered_plugin(
+    config: &PluginRuntimeConfig,
+    builder: &mut McpCatalogBuilder,
+    order: usize,
+    entry: &ExecutorCapabilityDiscoverySnapshotEntry,
+) {
+    let root = &entry.selected_root;
+    let discovery = match &entry.result {
+        Ok(discovery) => discovery,
+        Err(error) => {
+            tracing::warn!(root_id = %root.id, %error, "failed to discover selected executor plugin");
+            return;
+        }
+    };
+    for warning in &discovery.warnings {
+        tracing::warn!(root_id = %root.id, %warning, "executor capability discovery warning");
+    }
+    if let Some(error) = &discovery.error {
+        tracing::warn!(root_id = %root.id, %error, "executor capability discovery failed");
+        return;
+    }
+    let Some(files) = &discovery.plugin else {
+        return;
+    };
+    let Ok(manifest) = parse_plugin_manifest_uri(
+        &discovery.path,
+        &files.manifest.path,
+        &files.manifest.contents,
+    ) else {
+        tracing::warn!(root_id = %root.id, "ignoring invalid executor plugin manifest");
+        return;
+    };
+    let Some(contents) =
+        plugin_mcp_config_contents(&root.id, manifest.paths.mcp_servers.as_ref(), files)
+    else {
+        return;
+    };
+    let CapabilityRootLocation::Environment { environment_id, .. } = &root.location;
+    let Ok(parsed) = parse_executor_plugin_mcp_config(&discovery.path, contents, environment_id)
+    else {
+        tracing::warn!(root_id = %root.id, "ignoring invalid executor plugin MCP config");
+        return;
+    };
+    for error in parsed.errors {
+        tracing::warn!(root_id = %root.id, server = error.name, "ignoring invalid executor plugin MCP server");
+    }
+    register_plugin_servers(
+        config,
+        builder,
+        root,
+        manifest.display_name(),
+        order,
+        parsed.servers,
+    );
+}
+
+fn register_plugin_servers(
+    config: &PluginRuntimeConfig,
+    builder: &mut McpCatalogBuilder,
+    root: &SelectedCapabilityRoot,
+    display_name: &str,
+    order: usize,
+    servers: impl IntoIterator<Item = (String, McpServerConfig)>,
+) {
+    let CapabilityRootLocation::Environment { environment_id, .. } = &root.location;
+    let mut servers = servers.into_iter().collect();
+    apply_plugin_policy(config, &root.id, &mut servers);
+    let attribution = McpPluginAttribution::new(root.id.clone(), display_name.to_owned());
+    for (name, server) in servers {
+        if environment_id == LOCAL_ENVIRONMENT_ID
+            || matches!(
+                &server.transport,
+                McpServerTransportConfig::StreamableHttp { .. }
+            )
+        {
+            builder.register(McpServerRegistration::from_selected_plugin(
+                name,
+                attribution.clone(),
+                order,
+                environment_id,
+                server,
+            ));
         }
     }
 }
