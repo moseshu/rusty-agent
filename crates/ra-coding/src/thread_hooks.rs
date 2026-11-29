@@ -162,7 +162,10 @@ impl CodingThreadHooks {
         )>,
         role: crate::hooks::HookThreadRole,
     ) -> anyhow::Result<Self> {
-        use crate::thread_executor_mcp::{ExecutorMcpSelection, ThreadMcpDiscovery};
+        use crate::thread_config::ThreadExecutorMcp;
+        use crate::thread_executor_mcp::{
+            ExecutorMcpReadiness, ExecutorMcpSelection, StartupRetry, ThreadMcpDiscovery,
+        };
         use ra_protocol::server::{InternalSessionSource, SessionSource};
 
         let manager = crate::thread_environments::ThreadExecutorHooks::prepare_manager(
@@ -185,25 +188,42 @@ impl CodingThreadHooks {
             Arc::clone(&manager),
             isolated,
         ));
-        let executor_mcp = (host.mcp_runtime().is_none() && plugins.is_some()).then(|| {
-            let default_environments;
-            let environments = if let Some(environments) = environments {
-                environments
-            } else {
-                default_environments =
-                    crate::thread_environments::default_thread_environments(&manager, &config.cwd);
-                &default_environments
-            };
-            (
-                ThreadMcpDiscovery::new(Arc::clone(&discovery)),
-                ExecutorMcpSelection::new(
-                    environments,
-                    policy
-                        .and_then(|(policy, _)| policy.selected_capability_roots())
-                        .unwrap_or_default(),
-                    config.permissions.permission_profile().clone(),
-                ),
+        let default_environments;
+        let environments = if let Some(environments) = environments {
+            environments
+        } else {
+            default_environments =
+                crate::thread_environments::default_thread_environments(&manager, &config.cwd);
+            &default_environments
+        };
+        discovery
+            .resolve_executors(
+                config
+                    .features
+                    .enabled(ra_config::Feature::DeferredExecutor),
+                environments,
+                StartupRetry::Reuse,
             )
+            .await;
+        let executor_mcp = plugins.is_some().then(|| {
+            let discovery = ThreadMcpDiscovery::new(Arc::clone(&discovery));
+            let selection = ExecutorMcpSelection::new(
+                environments,
+                policy
+                    .and_then(|(policy, _)| policy.selected_capability_roots())
+                    .unwrap_or_default(),
+                config.permissions.permission_profile().clone(),
+            );
+            let readiness = if host.mcp_runtime().is_none() {
+                ExecutorMcpReadiness::capture(&discovery, &selection)
+            } else {
+                ExecutorMcpReadiness::default()
+            };
+            ThreadExecutorMcp {
+                discovery,
+                selection,
+                readiness,
+            }
         });
         let mcp = match &plugins {
             Some(plugins) if host.mcp_runtime().is_none() => {
@@ -238,6 +258,7 @@ impl CodingThreadHooks {
 
     fn bind_refresh(&self, refresh: Arc<ThreadConfigRefresh>) {
         let mut changes = refresh.subscribe();
+        let mut executor_changes = refresh.subscribe_executor_changes();
         refresh.register();
         let weak = Arc::downgrade(&refresh);
         self.refresh
@@ -246,11 +267,13 @@ impl CodingThreadHooks {
         let task = tokio::spawn(async move {
             loop {
                 changes.borrow_and_update();
+                executor_changes.borrow_and_update();
                 let Some(refresh) = weak.upgrade() else { break };
-                Box::pin(refresh.reconcile(false)).await;
+                refresh.reconcile(false).await;
                 drop(refresh);
-                if changes.changed().await.is_err() {
-                    break;
+                tokio::select! {
+                    result = changes.changed() => if result.is_err() { break; },
+                    result = executor_changes.changed() => if result.is_err() { break; },
                 }
             }
         });
@@ -432,7 +455,7 @@ impl ThreadProductRuntime for CodingThreadHooks {
         self.runtime.bind_thread_events(events);
         self.runtime.bind_transcript(binding.thread_handle());
         if let Some(refresh) = self.refresh.get() {
-            refresh.bind_thread(Some(binding.thread_id().clone()));
+            refresh.bind_thread(Some((binding.thread_id().clone(), binding.thread_handle())));
         }
     }
 
@@ -442,7 +465,7 @@ impl ThreadProductRuntime for CodingThreadHooks {
 
     async fn activate_turn(&self) {
         if let Some(refresh) = self.refresh.get() {
-            Box::pin(refresh.reconcile(true)).await;
+            refresh.activate_turn().await;
         }
     }
 

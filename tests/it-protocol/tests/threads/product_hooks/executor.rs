@@ -835,6 +835,67 @@ async fn apps_cleanup_uses_registered_connector_metadata_including_app_only_tool
 }
 
 #[tokio::test]
+async fn cached_remote_plugin_hooks_run_while_its_executor_reconnects() {
+    use super::refresh::{
+        RemoteMcpSource,
+        executor_readiness::{LateExecutor, configure_environment},
+    };
+
+    let fixture = ExecutorFixture::with_apps(true).await;
+    fixture
+        .home
+        .write_requirements("[permissions.filesystem]\ndeny_read = ['/executor/private']");
+    let source = RemoteMcpSource::Hooked;
+    let executor = LateExecutor::start(
+        tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
+        source,
+        false,
+    );
+    executor.ready.send_replace(true);
+    configure_environment(&fixture.home, &executor.url);
+    let server = fixture.server(None);
+    let mut connection = server.connect(1).await;
+    let thread = server
+        .call(
+            &mut connection,
+            "thread/start",
+            json!({
+                "environments":[fixture.environment(),{"environmentId":"remote","cwd":"/executor/project"}],
+                "selectedCapabilityRoots":[{
+                    "id":"browser@openai-curated-remote",
+                    "location":{"type":"environment","environmentId":"remote","path":source.plugin_uri()}
+                }]
+            }),
+        )
+        .await["thread"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    fixture.home.script.answer("first");
+    server
+        .run_turn(&mut connection, &thread, "prime the hook")
+        .await;
+    fixture.wait_calls(1).await;
+
+    executor.hold_reconnect().await;
+    fixture.home.script.answer("second");
+    timeout(Duration::from_secs(2), async {
+        server
+            .run_turn(&mut connection, &thread, "run the cached hook")
+            .await;
+        fixture.wait_calls(2).await;
+    })
+    .await
+    .expect("the sandboxed capability cache must supply the hook during reconnection");
+    assert_eq!(
+        executor.calls(ra_executor::CAPABILITY_ROOTS_DISCOVER_METHOD),
+        1
+    );
+    assert_eq!(fixture.calls.lock().unwrap()[1]["meta"]["threadId"], thread);
+    fixture.mcp.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn explicit_local_selection_overrides_an_unsupported_default_without_silent_fallback() {
     let fixture = ExecutorFixture::new().await;
     std::fs::write(fixture.home.path("environments.toml"), "default = 'remote'\ninclude_local = true\n[[environments]]\nid = 'remote'\nurl = 'ws://127.0.0.1:1'\n").unwrap();

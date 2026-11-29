@@ -1,6 +1,10 @@
 // Adapted from openai/codex (Apache-2.0) @ e58bf8f5233b51e7cd1679d947e3028c1ed91b06, modified.
 //! The MCP catalog contributions owned by a thread's selected executors.
 
+mod readiness;
+
+pub(crate) use readiness::{ExecutorMcpReadiness, ExecutorStartups, StartupRetry};
+
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -38,6 +42,10 @@ pub(crate) struct ExecutorMcpSelection {
 }
 
 impl ExecutorMcpSelection {
+    pub(crate) fn environments(&self) -> &[TurnEnvironmentParams] {
+        &self.environments
+    }
+
     pub(crate) fn new(
         environments: &[TurnEnvironmentParams],
         roots: &[SelectedCapabilityRoot],
@@ -80,16 +88,28 @@ impl ThreadMcpDiscovery {
         }
     }
 
+    pub(crate) async fn resolve_executors(
+        &self,
+        deferred: bool,
+        selection: &ExecutorMcpSelection,
+        retry: StartupRetry,
+    ) {
+        self.capabilities
+            .resolve_executors(deferred, &selection.environments, retry)
+            .await;
+    }
+
     pub(crate) async fn project(
         &self,
         config: &Config,
         plugin_config: &PluginRuntimeConfig,
         catalog: ResolvedMcpCatalog,
         selection: &ExecutorMcpSelection,
+        readiness: &ExecutorMcpReadiness,
     ) -> ResolvedMcpCatalog {
         let mut builder = catalog.to_builder();
         if !self.capabilities.isolated {
-            self.register_plugins(config, plugin_config, selection, &mut builder)
+            self.register_plugins(config, plugin_config, selection, readiness, &mut builder)
                 .await;
         }
         let catalog = builder.build();
@@ -102,7 +122,7 @@ impl ThreadMcpDiscovery {
             .as_ref();
         for selected in &selection.environments {
             let environment_id = &selected.environment_id;
-            if environment_id == LOCAL_ENVIRONMENT_ID || self.capabilities.isolated {
+            if environment_id == LOCAL_ENVIRONMENT_ID || !readiness.is_ready(environment_id) {
                 continue;
             }
             let (Some(environment), Ok(cwd)) = (
@@ -175,6 +195,7 @@ impl ThreadMcpDiscovery {
         config: &Config,
         plugin_config: &PluginRuntimeConfig,
         selection: &ExecutorMcpSelection,
+        readiness: &ExecutorMcpReadiness,
         builder: &mut McpCatalogBuilder,
     ) {
         if !plugin_config.features.enabled(Feature::Plugins) {
@@ -184,7 +205,9 @@ impl ThreadMcpDiscovery {
             .roots
             .iter()
             .filter(|root| {
-                plugin_config.plugins.allows_plugin(&root.id)
+                let CapabilityRootLocation::Environment { environment_id, .. } = &root.location;
+                readiness.is_ready(environment_id)
+                    && plugin_config.plugins.allows_plugin(&root.id)
                     && plugin_config
                         .plugins
                         .plugins

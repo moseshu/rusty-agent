@@ -169,6 +169,7 @@ pub(super) fn capability_discovery_requires_sandbox(
 pub(crate) struct ThreadCapabilityDiscovery {
     pub(crate) manager: Arc<EnvironmentManager>,
     cache: ExecutorCapabilityDiscoveryCache,
+    startups: crate::thread_executor_mcp::ExecutorStartups,
     request: tokio::sync::Mutex<()>,
     pub(crate) isolated: bool,
 }
@@ -177,9 +178,23 @@ impl ThreadCapabilityDiscovery {
     pub(crate) fn new(manager: Arc<EnvironmentManager>, isolated: bool) -> Self {
         Self {
             cache: ExecutorCapabilityDiscoveryCache::new(Arc::clone(&manager)),
+            startups: crate::thread_executor_mcp::ExecutorStartups::default(),
             manager,
             request: tokio::sync::Mutex::new(()),
             isolated,
+        }
+    }
+
+    pub(crate) async fn resolve_executors(
+        &self,
+        deferred: bool,
+        environments: &[TurnEnvironmentParams],
+        retry: crate::thread_executor_mcp::StartupRetry,
+    ) {
+        if !self.isolated {
+            self.startups
+                .resolve(&self.manager, environments, deferred, retry)
+                .await;
         }
     }
 
@@ -204,7 +219,13 @@ impl ThreadCapabilityDiscovery {
         let mut seen = HashMap::new();
         for root in selected_roots {
             let CapabilityRootLocation::Environment { environment_id, .. } = &root.location;
-            if self.isolated && environment_id != LOCAL_ENVIRONMENT_ID {
+            if environment_id != LOCAL_ENVIRONMENT_ID
+                && (self.isolated
+                    || !self
+                        .manager
+                        .get_environment(environment_id)
+                        .is_some_and(|environment| environment.has_connected_once()))
+            {
                 continue;
             }
             let Some(selection) = environments
@@ -250,7 +271,11 @@ impl ThreadCapabilityDiscovery {
         };
         let mut sandbox =
             FileSystemSandboxContext::from_permission_profile(permissions.clone(), cwd);
-        let info = environment.info().await.ok()?;
+        // A known sandbox must still identify the cached capability bundle during recovery.
+        let info = match environment.cached_info() {
+            Some(info) => info,
+            None => environment.info().await.ok()?,
+        };
         sandbox.user_home_dir = info.user_home_dir;
         sandbox.temporary_directories = info.temporary_directories;
         sandbox.windows_sandbox_selection = if environment.is_remote() {

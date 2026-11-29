@@ -500,6 +500,15 @@ impl Environment {
             None => Ok(crate::local_environment_info::local_environment_info()),
         }
     }
+
+    /// Returns environment metadata already received from the executor without using the transport.
+    #[must_use]
+    pub fn cached_info(&self) -> Option<EnvironmentInfo> {
+        match &self.remote_client {
+            Some(client) => client.cached_environment_info(),
+            None => Some(crate::local_environment_info::local_environment_info()),
+        }
+    }
     /// Sends HTTP through this remote executor without using the host network or environment.
     pub async fn http_request_stream(
         &self,
@@ -583,12 +592,44 @@ impl Environment {
             .as_ref()
             .is_none_or(LazyRemoteExecServerClient::startup_finished)
     }
+    /// Reports whether this handle completed its first connection, including during recovery.
+    #[must_use]
+    pub fn has_connected_once(&self) -> bool {
+        self.remote_client
+            .as_ref()
+            .is_none_or(LazyRemoteExecServerClient::has_connected_once)
+    }
+
+    /// Watches for the first successful connection of a remote executor handle.
+    #[must_use]
+    pub fn subscribe_initial_connection(&self) -> Option<watch::Receiver<bool>> {
+        self.remote_client
+            .as_ref()
+            .map(LazyRemoteExecServerClient::subscribe_initial_connection)
+    }
+
     pub async fn wait_until_ready(&self) -> Result<(), ExecServerError> {
         match &self.remote_client {
             Some(client) => client.wait_until_ready().await,
             None => Ok(()),
         }
     }
+    /// Waits for the shared startup attempt and reuses its result without starting a retry.
+    pub async fn wait_for_initial_connection(&self) -> Result<(), ExecServerError> {
+        match &self.remote_client {
+            Some(client) => client.wait_for_initial_connection().await,
+            None => Ok(()),
+        }
+    }
+
+    /// Retries startup when the transport and failure permit another attempt.
+    pub async fn retry_initial_connection(&self) -> Result<(), ExecServerError> {
+        match &self.remote_client {
+            Some(client) => client.retry_initial_connection().await,
+            None => Ok(()),
+        }
+    }
+
     #[must_use]
     pub fn readiness_result(&self) -> Option<Result<(), ExecServerError>> {
         match &self.remote_client {

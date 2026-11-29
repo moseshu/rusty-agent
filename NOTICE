@@ -750,6 +750,7 @@ An optional final license column overrides the default Apache-2.0 source license
 | `crates/ra-coding/src/hook_mcp_executor.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core/src/hook_mcp_executor.rs |
 | `crates/ra-coding/src/thread_config.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/core/src/config/runtime_refresh.rs; codex-rs/core/src/session/config_refresh.rs |
 | `crates/ra-coding/src/thread_executor_mcp.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/core/src/session/mcp_runtime.rs::project_selected_environment_mcp_servers; codex-rs/core/src/mcp.rs::runtime_config_for_step; codex-rs/ext/mcp/src/plugin/discovery.rs::metadata_from_discovery; codex-rs/ext/mcp/src/plugin.rs::metadata_for_root |
+| `crates/ra-coding/src/thread_executor_mcp/readiness.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/core/src/environment_selection.rs::StartupRetry, resolve_snapshot, ready_environment_handles; codex-rs/core/src/session/mcp.rs::reconcile_mcp_runtime |
 | `crates/ra-coding/src/thread_hooks.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core/src/session/mod.rs::build_hooks_config; core/src/shell.rs::derive_exec_args (hook shell arguments) |
 | `crates/ra-coding/src/hooks/output_spill.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/output_spill.rs |
 | `crates/ra-coding/src/hooks/types.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/types.rs |

@@ -7,6 +7,9 @@ use ra_paths::AbsolutePathBuf;
 #[path = "refresh/selected_local_mcp.rs"]
 mod selected_local_mcp;
 
+#[path = "refresh/executor_readiness.rs"]
+pub(super) mod executor_readiness;
+
 fn absolute(path: &Path) -> AbsolutePathBuf {
     AbsolutePathBuf::from_absolute_path(path).unwrap()
 }
@@ -633,7 +636,7 @@ async fn default_environment_selection_exposes_configured_and_discovered_remote_
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RemoteMcpSource {
+pub(super) enum RemoteMcpSource {
     Explicit,
     Discovered,
     Plugin,
@@ -641,6 +644,8 @@ enum RemoteMcpSource {
     Failed,
     ExecutorRequirements,
     DefaultSelection,
+    LateReady,
+    Hooked,
     DirectPlugin,
     Sandboxed,
     NoSandbox,
@@ -666,24 +671,37 @@ impl RemoteMcpSource {
     }
 
     fn discovers_plugin(self) -> bool {
-        matches!(self, Self::Plugin | Self::Failed | Self::Sandboxed)
+        matches!(
+            self,
+            Self::Plugin | Self::Failed | Self::Sandboxed | Self::Hooked
+        )
     }
 
     fn project_uri(self) -> &'static str {
-        if matches!(self, Self::Sandboxed | Self::NoSandbox) {
+        if matches!(self, Self::Sandboxed | Self::NoSandbox | Self::Hooked) {
             "file:///executor/project"
         } else {
             "file:///C:/executor/project"
         }
     }
 
-    fn plugin_uri(self) -> &'static str {
-        if self == Self::Sandboxed {
+    pub(super) fn plugin_uri(self) -> &'static str {
+        if matches!(self, Self::Sandboxed | Self::Hooked) {
             "file:///executor/plugin"
         } else {
             "file:///C:/executor/plugin"
         }
     }
+}
+
+type ExecutorRequests = Arc<Mutex<Vec<String>>>;
+
+struct RemoteMcpFixture<'a> {
+    source: RemoteMcpSource,
+    guardian: bool,
+    legacy: bool,
+    bearer_var: &'a str,
+    project_uri: String,
 }
 
 async fn remote_mcp_round_trip(source: RemoteMcpSource, guardian: bool, legacy: bool) {
@@ -714,7 +732,14 @@ async fn remote_mcp_round_trip(source: RemoteMcpSource, guardian: bool, legacy: 
                 }
                 socket = listener.accept() => {
                     let (socket, _) = socket.unwrap();
-                    connections.spawn(serve_remote_mcp(socket, source, guardian, legacy, bearer_var, Arc::clone(&received), project_uri.clone()));
+                    connections.spawn(serve_remote_mcp(
+                        socket,
+                        RemoteMcpFixture {
+                            source, guardian, legacy, bearer_var, project_uri: project_uri.clone(),
+                        },
+                        Arc::clone(&received),
+                        None,
+                    ));
                 }
             }
         }
@@ -1143,12 +1168,9 @@ fn direct_plugin_files(method: &str, params: &Value, root: &str, bearer_var: &st
 
 async fn serve_remote_mcp(
     socket: tokio::net::TcpStream,
-    source: RemoteMcpSource,
-    guardian: bool,
-    legacy: bool,
-    bearer_var: &str,
-    received: Arc<Mutex<Vec<String>>>,
-    project_uri: String,
+    fixture: RemoteMcpFixture<'_>,
+    received: ExecutorRequests,
+    mut ready: Option<tokio::sync::watch::Receiver<bool>>,
 ) {
     use futures::{SinkExt, StreamExt};
     use ra_executor::protocol::{
@@ -1158,6 +1180,13 @@ async fn serve_remote_mcp(
     };
     use tokio_tungstenite::tungstenite::Message as WsMessage;
 
+    let RemoteMcpFixture {
+        source,
+        guardian,
+        legacy,
+        bearer_var,
+        project_uri,
+    } = fixture;
     let mut websocket = tokio_tungstenite::accept_async(socket).await.unwrap();
     let mut initialize_budgets = std::collections::HashMap::new();
     while let Some(Ok(WsMessage::Text(text))) = websocket.next().await {
@@ -1165,11 +1194,27 @@ async fn serve_remote_mcp(
             continue;
         };
         received.lock().unwrap().push(request.method.clone());
+        if request.method == "initialize"
+            && let Some(ready) = &mut ready
+        {
+            tokio::select! {
+                biased;
+                _ = websocket.next() => {
+                    received.lock().unwrap().push("initialize/closed".to_owned());
+                    return;
+                }
+                result = ready.wait_for(|ready| *ready) => {
+                    if result.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
         let response = match request.method.as_str() {
             "initialize" => Some(json!({"sessionId":"executor-mcp","environmentInfo":{
                 "shell":{"name":"bash","path":"/bin/bash"},
                 "capabilities":{"httpHeaderEnvVars":!legacy,"environmentConfigRead":!legacy,
-                    "capabilityDiscoverySandbox":source == RemoteMcpSource::Sandboxed,
+                    "capabilityDiscoverySandbox":matches!(source, RemoteMcpSource::Sandboxed | RemoteMcpSource::Hooked),
                     "windowsMxc":source == RemoteMcpSource::Sandboxed}
             }})),
             ENVIRONMENT_CONFIG_READ_METHOD => {
@@ -1240,6 +1285,19 @@ url = "http://host-denied.invalid/mcp"
                         )],
                         vec![layer("mcp_servers = {}")],
                     )
+                } else if source == RemoteMcpSource::LateReady {
+                    (
+                        vec![layer(&format!(
+                            r#"
+[mcp_servers.remote_probe]
+url = "http://executor-only.invalid/mcp"
+bearer_token_env_var = "{bearer_var}"
+startup_timeout_sec = 2
+default_tools_approval_mode = "approve"
+"#
+                        ))],
+                        Vec::new(),
+                    )
                 } else if source == RemoteMcpSource::DefaultSelection {
                     (
                         vec![layer(&format!(
@@ -1277,9 +1335,8 @@ default_tools_approval_mode = "approve"
                 assert!(source.discovers_plugin());
                 let roots = &request.params.as_ref().unwrap()["roots"];
                 assert_eq!(roots.as_array().unwrap().len(), 1);
-                assert_eq!(roots[0]["id"], "executor-demo@test");
                 assert_eq!(roots[0]["path"], source.plugin_uri());
-                if source == RemoteMcpSource::Sandboxed {
+                if matches!(source, RemoteMcpSource::Sandboxed | RemoteMcpSource::Hooked) {
                     let sandbox = &roots[0]["sandbox"];
                     assert_eq!(sandbox["cwd"], source.project_uri());
                     assert_eq!(sandbox["workspaceRoots"], json!([source.project_uri()]));
@@ -1291,20 +1348,30 @@ default_tools_approval_mode = "approve"
                 } else {
                     assert!(roots[0]["sandbox"].is_null());
                 }
-                let server = if source == RemoteMcpSource::Failed {
-                    "failed_plugin_probe"
+                let plugin = if source == RemoteMcpSource::Hooked {
+                    assert_eq!(roots[0]["id"], "browser@openai-curated-remote");
+                    let manifest = json!({
+                        "name":"browser",
+                        "hooks":{"hooks":{"Stop":[{"hooks":[{
+                            "type":"mcp_tool","server":"codex_apps",
+                            "tool":"browser.turn_ended","input":{}
+                        }]}]}}
+                    });
+                    json!({"manifest":{
+                        "path":format!("{}/.codex-plugin/plugin.json", source.plugin_uri()),
+                        "contents":manifest.to_string()
+                    }})
                 } else {
-                    "remote_probe"
-                };
-                let url = if source == RemoteMcpSource::Failed {
-                    "http://executor-only.invalid/plugin-mcp"
-                } else {
-                    "http://executor-only.invalid/mcp"
-                };
-                Some(json!({"roots":[{
-                    "id":roots[0]["id"],
-                    "path":roots[0]["path"],
-                    "plugin":{
+                    assert_eq!(roots[0]["id"], "executor-demo@test");
+                    let (server, url) = if source == RemoteMcpSource::Failed {
+                        (
+                            "failed_plugin_probe",
+                            "http://executor-only.invalid/plugin-mcp",
+                        )
+                    } else {
+                        ("remote_probe", "http://executor-only.invalid/mcp")
+                    };
+                    json!({
                         "manifest":{
                             "path":format!("{}/.codex-plugin/plugin.json", source.plugin_uri()),
                             "contents":json!({
@@ -1321,7 +1388,12 @@ default_tools_approval_mode = "approve"
                                 "default_tools_approval_mode":"approve"
                             }}}).to_string()
                         }
-                    }
+                    })
+                };
+                Some(json!({"roots":[{
+                    "id":roots[0]["id"],
+                    "path":roots[0]["path"],
+                    "plugin":plugin
                 }]}))
             }
             _ => None,

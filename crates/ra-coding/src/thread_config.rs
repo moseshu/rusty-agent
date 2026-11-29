@@ -2,6 +2,7 @@
 //! Session-owned configuration for product plugins, skills, hooks and local MCP.
 
 use std::{
+    collections::HashMap,
     io,
     sync::{Arc, Mutex, PoisonError},
 };
@@ -10,13 +11,16 @@ use ra_config::ConfigLayerSource;
 use ra_core::session::SessionId;
 use ra_mcp::tool::{McpDiscoveryOptions, McpToolNaming};
 use tokio::sync::watch;
+use tokio_util::task::AbortOnDropHandle;
 
 use crate::{
     config::{Config, ConfigBuilder},
     hooks::ProductHookRuntime,
     mcp::{CodingMcpRuntime, ProductMcpServers},
     plugins::{PluginServices, PluginSnapshot},
-    thread_executor_mcp::{ExecutorMcpSelection, ThreadMcpDiscovery},
+    thread_executor_mcp::{
+        ExecutorMcpReadiness, ExecutorMcpSelection, StartupRetry, ThreadMcpDiscovery,
+    },
     thread_hooks::build_hooks_config,
 };
 
@@ -31,6 +35,22 @@ struct RefreshState {
     generation: ThreadConfigGeneration,
     closed: bool,
     selection: ExecutorMcpSelection,
+    readiness: ExecutorMcpReadiness,
+    executor_watchers: HashMap<String, AbortOnDropHandle<()>>,
+}
+
+impl RefreshState {
+    fn deferred_executor(&self) -> bool {
+        self.config
+            .features
+            .enabled(ra_config::Feature::DeferredExecutor)
+    }
+}
+
+pub(crate) struct ThreadExecutorMcp {
+    pub(crate) discovery: ThreadMcpDiscovery,
+    pub(crate) selection: ExecutorMcpSelection,
+    pub(crate) readiness: ExecutorMcpReadiness,
 }
 
 /// Serializes refresh and turn activation under the same configuration owner.
@@ -40,7 +60,8 @@ pub(crate) struct ThreadConfigRefresh {
     plugins: Arc<PluginServices>,
     builder: ConfigBuilder,
     discovery: Option<ThreadMcpDiscovery>,
-    loaded_thread_id: Mutex<Option<SessionId>>,
+    executor_changes: watch::Sender<()>,
+    loaded_thread: Mutex<Option<(SessionId, ra_runtime::thread::WeakAgentThread)>>,
     state: tokio::sync::Mutex<RefreshState>,
 }
 
@@ -52,11 +73,26 @@ impl ThreadConfigRefresh {
         plugins: Arc<PluginServices>,
         hooks: Arc<ProductHookRuntime>,
         mcp: Option<Arc<CodingMcpRuntime>>,
-        executor_mcp: Option<(ThreadMcpDiscovery, ExecutorMcpSelection)>,
+        executor_mcp: Option<ThreadExecutorMcp>,
     ) -> Self {
-        let (discovery, selection) = executor_mcp.map_or_else(
-            || (None, ExecutorMcpSelection::default()),
-            |(discovery, selection)| (Some(discovery), selection),
+        let (discovery, selection, readiness) = executor_mcp.map_or_else(
+            || {
+                (
+                    None,
+                    ExecutorMcpSelection::default(),
+                    ExecutorMcpReadiness::default(),
+                )
+            },
+            |mcp| (Some(mcp.discovery), mcp.selection, mcp.readiness),
+        );
+        let (executor_changes, _) = watch::channel(());
+        let mut executor_watchers = HashMap::new();
+        readiness.sync_watchers(
+            config
+                .features
+                .enabled(ra_config::Feature::DeferredExecutor),
+            &mut executor_watchers,
+            &executor_changes,
         );
         Self {
             hooks,
@@ -64,12 +100,15 @@ impl ThreadConfigRefresh {
             plugins,
             builder,
             discovery,
-            loaded_thread_id: Mutex::new(None),
+            executor_changes,
+            loaded_thread: Mutex::new(None),
             state: tokio::sync::Mutex::new(RefreshState {
                 config,
                 generation,
                 closed: false,
                 selection,
+                readiness,
+                executor_watchers,
             }),
         }
     }
@@ -78,23 +117,30 @@ impl ThreadConfigRefresh {
         self.plugins.subscribe_thread_changes()
     }
 
+    pub(crate) fn subscribe_executor_changes(&self) -> watch::Receiver<()> {
+        self.executor_changes.subscribe()
+    }
+
     pub(crate) fn register(self: &Arc<Self>) {
         self.plugins.register_thread_reload(self);
     }
 
-    pub(crate) fn bind_thread(&self, thread_id: Option<SessionId>) {
+    pub(crate) fn bind_thread(
+        &self,
+        thread: Option<(SessionId, ra_runtime::thread::WeakAgentThread)>,
+    ) {
         *self
-            .loaded_thread_id
+            .loaded_thread
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = thread_id;
+            .unwrap_or_else(PoisonError::into_inner) = thread;
     }
 
     pub(crate) fn is_bound_to(&self, thread_id: &str) -> bool {
-        self.loaded_thread_id
+        self.loaded_thread
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-            .is_some_and(|id| id.as_str() == thread_id)
+            .is_some_and(|(id, _)| id.as_str() == thread_id)
     }
 
     #[cfg(feature = "test-api")]
@@ -122,7 +168,7 @@ impl ThreadConfigRefresh {
         config: &Config,
         plugins: &PluginServices,
         remote_mcp: Option<Arc<ra_executor::EnvironmentManager>>,
-        discovery: Option<&(ThreadMcpDiscovery, ExecutorMcpSelection)>,
+        discovery: Option<&ThreadExecutorMcp>,
     ) -> ra_core::error::Result<Arc<CodingMcpRuntime>> {
         let owner = Arc::new(crate::mcp::ElicitationOwner::default());
         let plan = mcp_plan(
@@ -130,7 +176,7 @@ impl ThreadConfigRefresh {
             plugins,
             Some(&owner),
             remote_mcp.as_deref(),
-            discovery.map(|(discovery, selection)| (discovery, selection)),
+            discovery.map(|mcp| (&mcp.discovery, &mcp.selection, &mcp.readiness)),
         )
         .await;
         let naming = if config.prefix_mcp_tool_names() {
@@ -149,6 +195,7 @@ impl ThreadConfigRefresh {
     pub(crate) async fn close(&self) {
         let mut state = self.state.lock().await;
         state.closed = true;
+        state.executor_watchers.clear();
         if let Some(mcp) = &self.mcp
             && let Err(error) = mcp.shutdown().await
         {
@@ -157,13 +204,35 @@ impl ThreadConfigRefresh {
     }
 
     pub(crate) async fn update_executor_mcp_selection(&self, selection: ExecutorMcpSelection) {
-        let (Some(mcp), Some(discovery)) = (&self.mcp, &self.discovery) else {
+        let Some(discovery) = &self.discovery else {
             return;
         };
+        let (deferred, retry) = {
+            let state = self.state.lock().await;
+            if state.closed || state.selection == selection {
+                return;
+            }
+            let retry = if state.selection.environments() == selection.environments() {
+                StartupRetry::Reuse
+            } else {
+                StartupRetry::AfterSelectionUpdate
+            };
+            (state.deferred_executor(), retry)
+        };
+        // The request owns the settings update, but a config reload can publish while startup
+        // is pending. Reacquire the state before projecting so the reload's policy is included.
+        discovery
+            .resolve_executors(deferred, &selection, retry)
+            .await;
         let mut state = self.state.lock().await;
         if state.closed || state.selection == selection {
             return;
         }
+        let Some(mcp) = &self.mcp else {
+            state.selection = selection;
+            return;
+        };
+        let readiness = ExecutorMcpReadiness::capture(discovery, &selection);
         // Reproject the committed configuration with the new selection. A concurrent reload
         // takes the same lock and reuses this selection when it publishes a newer config.
         let plan = mcp_plan(
@@ -171,12 +240,18 @@ impl ThreadConfigRefresh {
             &self.plugins,
             mcp.elicitation_owner.as_ref(),
             mcp.remote_mcp.as_deref(),
-            Some((discovery, &selection)),
+            Some((discovery, &selection, &readiness)),
         )
         .await;
         if let Err(error) = Box::pin(mcp.replace_mcp_servers_with(plan.servers, |publish| {
             publish();
             state.selection = selection;
+            readiness.sync_watchers(
+                state.deferred_executor(),
+                &mut state.executor_watchers,
+                &self.executor_changes,
+            );
+            state.readiness = readiness;
             true
         }))
         .await
@@ -185,8 +260,46 @@ impl ThreadConfigRefresh {
         }
     }
 
+    pub(crate) async fn activate_turn(&self) {
+        if let Some(discovery) = &self.discovery
+            && let Some((selection, deferred)) = self.executor_selection_for_turn().await
+        {
+            discovery
+                .resolve_executors(deferred, &selection, StartupRetry::OnNewTurn)
+                .await;
+        }
+        self.reconcile(true).await;
+    }
+
+    async fn executor_selection_for_turn(&self) -> Option<(ExecutorMcpSelection, bool)> {
+        let thread = self
+            .loaded_thread
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|(_, thread)| thread.upgrade())?;
+        if thread.is_running() {
+            return None;
+        }
+        let config = thread.run_config();
+        let committed = config
+            .app_context()?
+            .downcast_ref::<crate::thread_settings::CodingThreadSettings>()?;
+        let state = self.state.lock().await;
+        // Turn submission installs the aligned settings after activation. A changed selection
+        // already resolved startup during alignment and must not retry again in this turn.
+        if state.closed || state.selection.environments() != committed.environments {
+            return None;
+        }
+        Some((state.selection.clone(), state.deferred_executor()))
+    }
+
     pub(crate) async fn reconcile(&self, activate: bool) {
         let mut state = self.state.lock().await;
+        Box::pin(self.reconcile_locked(&mut state, activate)).await;
+    }
+
+    async fn reconcile_locked(&self, state: &mut RefreshState, activate: bool) {
         let mut generation = self.plugins.thread_config_generation();
         for attempt in 0..4 {
             if attempt > 0 {
@@ -194,7 +307,8 @@ impl ThreadConfigRefresh {
             }
             let reload = generation.reload != state.generation.reload;
             let refresh_sources = generation.sources != state.generation.sources;
-            if state.closed || (!reload && !refresh_sources && !activate) {
+            let executor_changed = state.readiness.changed();
+            if state.closed || (!reload && !refresh_sources && !activate && !executor_changed) {
                 return;
             }
             let config = if reload {
@@ -203,7 +317,10 @@ impl ThreadConfigRefresh {
                     Err(error) => {
                         tracing::warn!(%error, "failed to reload thread configuration");
                         state.generation.reload = generation.reload;
-                        return;
+                        if !executor_changed {
+                            return;
+                        }
+                        state.config.clone()
                     }
                 }
             } else {
@@ -216,8 +333,14 @@ impl ThreadConfigRefresh {
                     &hooks.plugin_hook_sources,
                     &hooks.plugin_hook_load_warnings,
                 );
+            let refresh_mcp = reload || refresh_sources || executor_changed;
+            let readiness = self
+                .discovery
+                .as_ref()
+                .filter(|_| refresh_mcp && self.mcp.is_some())
+                .map(|discovery| ExecutorMcpReadiness::capture(discovery, &state.selection));
             let plan = match &self.mcp {
-                Some(mcp) if reload || refresh_sources => Some((
+                Some(mcp) if refresh_mcp => Some((
                     mcp,
                     mcp_plan(
                         &config,
@@ -226,7 +349,8 @@ impl ThreadConfigRefresh {
                         mcp.remote_mcp.as_deref(),
                         self.discovery
                             .as_ref()
-                            .map(|discovery| (discovery, &state.selection)),
+                            .zip(readiness.as_ref())
+                            .map(|(discovery, readiness)| (discovery, &state.selection, readiness)),
                     )
                     .await,
                 )),
@@ -238,6 +362,14 @@ impl ThreadConfigRefresh {
                 }
                 state.config = config;
                 state.generation = generation;
+                if let Some(readiness) = readiness {
+                    readiness.sync_watchers(
+                        state.deferred_executor(),
+                        &mut state.executor_watchers,
+                        &self.executor_changes,
+                    );
+                    state.readiness = readiness;
+                }
             };
             let published = if let Some((mcp, plan)) = plan {
                 // The publication owns a complete config snapshot.
@@ -284,7 +416,11 @@ async fn mcp_plan(
     plugins: &PluginServices,
     owner: Option<&Arc<crate::mcp::ElicitationOwner>>,
     remote_mcp: Option<&ra_executor::EnvironmentManager>,
-    discovery: Option<(&ThreadMcpDiscovery, &ExecutorMcpSelection)>,
+    discovery: Option<(
+        &ThreadMcpDiscovery,
+        &ExecutorMcpSelection,
+        &ExecutorMcpReadiness,
+    )>,
 ) -> ProductMcpServers {
     let plugin_config = config.plugin_runtime_config();
     let outcome = plugins
@@ -292,9 +428,9 @@ async fn mcp_plan(
         .await;
     let catalog = plugin_config.mcp_catalog(&outcome);
     let catalog = match discovery {
-        Some((discovery, selection)) => {
+        Some((discovery, selection, readiness)) => {
             discovery
-                .project(config, &plugin_config, catalog, selection)
+                .project(config, &plugin_config, catalog, selection, readiness)
                 .await
         }
         None => catalog,

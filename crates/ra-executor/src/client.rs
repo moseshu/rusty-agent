@@ -166,6 +166,7 @@ pub struct LazyRemoteExecServerClient {
     reconnect: Arc<StdMutex<Option<Arc<ConnectionAttempt>>>>,
     pub connection_observer: Arc<OnceLock<ConnectionObserver>>,
     environment_connection_state_tx: watch::Sender<EnvironmentConnectionState>,
+    initial_connection: watch::Sender<bool>,
 }
 
 impl LazyRemoteExecServerClient {
@@ -187,6 +188,7 @@ impl LazyRemoteExecServerClient {
                 EnvironmentConnectionState::Disconnected,
             )
             .0,
+            initial_connection: watch::channel(false).0,
         }
     }
     #[cfg(feature = "test-api")]
@@ -229,6 +231,19 @@ impl LazyRemoteExecServerClient {
         // Explicit refresh can install the first client without polling startup.
         self.cached_client().is_some() || self.startup.result.get().is_some()
     }
+    pub(crate) fn has_connected_once(&self) -> bool {
+        *self.initial_connection.borrow()
+    }
+
+    pub(crate) fn subscribe_initial_connection(&self) -> watch::Receiver<bool> {
+        self.initial_connection.subscribe()
+    }
+
+    pub(crate) fn cached_environment_info(&self) -> Option<EnvironmentInfo> {
+        let client = self.cached_client()?;
+        Some(client.inner.environment_info.get()?.as_ref().clone())
+    }
+
     #[must_use]
     pub fn readiness_result(&self) -> Option<Result<(), ExecServerError>> {
         if let Some(client) = self.cached_client() {
@@ -279,6 +294,21 @@ impl LazyRemoteExecServerClient {
     pub async fn wait_until_ready(&self) -> Result<(), ExecServerError> {
         self.initial_client().await.map(drop)
     }
+
+    pub(crate) async fn wait_for_initial_connection(&self) -> Result<(), ExecServerError> {
+        if self.has_connected_once() {
+            return Ok(());
+        }
+        self.startup_client().await.map(drop)
+    }
+
+    pub(crate) async fn retry_initial_connection(&self) -> Result<(), ExecServerError> {
+        if self.has_connected_once() {
+            return Ok(());
+        }
+        self.wait_until_ready().await
+    }
+
     pub async fn get(&self) -> Result<ExecServerClient, ExecServerError> {
         if matches!(self.recovery_policy, RecoveryPolicy::FailFast) {
             let client = match self.cached_client() {
@@ -325,12 +355,7 @@ impl LazyRemoteExecServerClient {
                 })) {
             Box::pin(self.reconnect()).await
         } else {
-            self.startup
-                .result
-                .get_or_init(|| self.connect_once(&self.startup))
-                .await
-                .clone()
-                .map_err(ExecServerError::ConnectionAttempt)
+            self.startup_client().await
         };
         // Ready may arrive before an older attempt publishes its provisioning failure.
         if let Err(ExecServerError::ConnectionAttempt(error)) = &result
@@ -345,6 +370,16 @@ impl LazyRemoteExecServerClient {
         }
         result
     }
+
+    async fn startup_client(&self) -> Result<ExecServerClient, ExecServerError> {
+        self.startup
+            .result
+            .get_or_init(|| self.connect_once(&self.startup))
+            .await
+            .clone()
+            .map_err(ExecServerError::ConnectionAttempt)
+    }
+
     async fn reconnect(&self) -> Result<ExecServerClient, ExecServerError> {
         // Callers handling the same outage share one reconnect attempt.
         let attempt = {
@@ -447,6 +482,11 @@ impl LazyRemoteExecServerClient {
                         self.environment_connection_state_tx.clone(),
                     );
                     *current = Some(client.clone());
+                    self.initial_connection.send_if_modified(|ready| {
+                        let first = !*ready;
+                        *ready = true;
+                        first
+                    });
                     observation.outcome = ConnectionAttemptOutcome::Success;
                     return Ok(client);
                 }
