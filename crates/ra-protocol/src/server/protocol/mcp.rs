@@ -26,6 +26,23 @@ pub enum McpServerConnectionStatus {
     Disabled,
 }
 
+/// Authentication state reported for one MCP server.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum McpAuthStatus {
+    /// Status could not be determined, for example because discovery failed.
+    Unknown,
+    /// The server does not use OAuth, or the transport cannot authenticate.
+    Unsupported,
+    /// The server supports OAuth and no usable credentials are stored.
+    NotLoggedIn,
+    /// An explicit bearer token or `Authorization` header is configured.
+    BearerToken,
+    /// Usable OAuth credentials are stored.
+    OAuth,
+}
+
 /// Inventory detail requested by a client; omission means full inventory.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,7 +119,7 @@ pub struct McpServerStatus {
     tools_error: Option<String>,
     resources: Vec<Value>,
     resource_templates: Vec<Value>,
-    auth_status: String,
+    auth_status: McpAuthStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     lifecycle_phase: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -126,7 +143,7 @@ impl McpServerStatus {
             tools_error: None,
             resources: Vec::new(),
             resource_templates: Vec::new(),
-            auth_status: "unsupported".into(),
+            auth_status: McpAuthStatus::Unsupported,
             lifecycle_phase: None,
             lifecycle_error_code: None,
             startup_error: None,
@@ -167,6 +184,19 @@ impl McpServerStatus {
     ) -> Self {
         self.lifecycle_phase = Some(phase.into());
         self.lifecycle_error_code = Some(code.into());
+        self
+    }
+
+    /// Reported authentication state.
+    #[must_use]
+    pub const fn auth_status(&self) -> McpAuthStatus {
+        self.auth_status
+    }
+
+    /// Supplies the computed authentication state.
+    #[must_use]
+    pub const fn with_auth_status(mut self, auth_status: McpAuthStatus) -> Self {
+        self.auth_status = auth_status;
         self
     }
 

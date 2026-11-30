@@ -30,6 +30,7 @@ use crate::{
         DefaultEnvironmentProvider, EnvironmentDefault, EnvironmentProvider,
         EnvironmentProviderEntry, EnvironmentProviderSnapshot, normalize_exec_server_url,
     },
+    http_client::{HttpClient, RouteAwareHttpClient},
     remote_file_system::RemoteFileSystem,
 };
 use arc_swap::ArcSwapOption;
@@ -87,6 +88,7 @@ pub struct Environment {
     ready_info: Arc<ArcSwapOption<EnvironmentReadyInfo>>,
     startup_task: Arc<Mutex<Option<AbortOnDropHandle<()>>>>,
     filesystem: Arc<dyn ExecutorFileSystem>,
+    http_client: Arc<dyn HttpClient>,
     local_runtime_paths: Option<ExecServerRuntimeOptions>,
 }
 impl std::fmt::Debug for Environment {
@@ -362,6 +364,9 @@ impl Environment {
             ready_info: Arc::new(ArcSwapOption::empty()),
             startup_task: Arc::new(Mutex::new(None)),
             filesystem: Arc::new(LocalFileSystem::unsandboxed()),
+            http_client: Arc::new(RouteAwareHttpClient::new(HttpClientFactory::new(
+                OutboundProxyPolicy::ReqwestDefault,
+            ))),
             local_runtime_paths: None,
         }
     }
@@ -414,7 +419,7 @@ impl Environment {
     #[must_use]
     pub fn local(
         local_runtime_paths: ExecServerRuntimeOptions,
-        _http_client_factory: HttpClientFactory,
+        http_client_factory: HttpClientFactory,
     ) -> Self {
         Self {
             remote_client: None,
@@ -424,6 +429,7 @@ impl Environment {
             filesystem: Arc::new(LocalFileSystem::with_runtime_paths(
                 local_runtime_paths.clone(),
             )),
+            http_client: Arc::new(RouteAwareHttpClient::new(http_client_factory)),
             local_runtime_paths: Some(local_runtime_paths),
         }
     }
@@ -452,6 +458,7 @@ impl Environment {
             ready_info: Arc::new(ArcSwapOption::empty()),
             startup_task: Arc::new(Mutex::new(None)),
             filesystem,
+            http_client: Arc::new(client),
             local_runtime_paths,
         }
     }
@@ -508,6 +515,12 @@ impl Environment {
             Some(client) => client.cached_environment_info(),
             None => Some(crate::local_environment_info::local_environment_info()),
         }
+    }
+    /// Returns the HTTP capability where this environment's network requests originate: the
+    /// local route-aware transport, or the remote executor's `http/request`.
+    #[must_use]
+    pub fn get_http_client(&self) -> Arc<dyn HttpClient> {
+        Arc::clone(&self.http_client)
     }
     /// Sends HTTP through this remote executor without using the host network or environment.
     pub async fn http_request_stream(

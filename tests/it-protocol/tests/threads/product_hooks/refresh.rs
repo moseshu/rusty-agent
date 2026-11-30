@@ -7,6 +7,9 @@ use ra_paths::AbsolutePathBuf;
 #[path = "refresh/selected_local_mcp.rs"]
 mod selected_local_mcp;
 
+#[path = "refresh/mcp_auth_status.rs"]
+mod mcp_auth_status;
+
 #[path = "refresh/executor_readiness.rs"]
 pub(super) mod executor_readiness;
 

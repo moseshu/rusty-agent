@@ -836,7 +836,7 @@ impl PluginServices {
     ) -> ConsumerBinding {
         let user_file = self.config_manager.user_config_path().ok();
         self.bind_consumer(runtime, cwd, move |runtime, snapshot| {
-            let plan = super::runtime_config::runtime_mcp_servers(
+            let mut plan = super::runtime_config::runtime_mcp_servers(
                 &snapshot.config,
                 &snapshot.mcp_catalog,
                 user_file.as_ref(),
@@ -844,12 +844,16 @@ impl PluginServices {
                 runtime.remote_mcp.as_deref(),
             );
             async move {
+                let unavailable = std::mem::take(&mut plan.unavailable);
                 let error = runtime
-                    .replace_mcp_servers(plan.servers)
+                    .replace_mcp_servers_with(plan, |publish| {
+                        publish();
+                        true
+                    })
                     .await
                     .err()
                     .map(|error| error.to_string());
-                (plan.unavailable, error)
+                (unavailable, error)
             }
         })
     }

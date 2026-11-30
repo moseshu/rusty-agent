@@ -36,6 +36,8 @@ pub struct PluginRuntimeConfig {
     pub cwd: AbsolutePathBuf,
     pub home: AbsolutePathBuf,
     pub http_client_factory: HttpClientFactory,
+    /// Where MCP OAuth credentials are stored and read.
+    pub mcp_oauth_credentials_store_mode: ra_config::OAuthCredentialsStoreMode,
 }
 impl PluginRuntimeConfig {
     /// Derives the plugin-facing runtime from validated layers, including managed feature pins.
@@ -114,6 +116,11 @@ impl PluginRuntimeConfig {
             cwd,
             home,
             http_client_factory,
+            mcp_oauth_credentials_store_mode:
+                crate::config::resolve_mcp_oauth_credentials_store_mode(
+                    cfg.mcp_oauth_credentials_store.unwrap_or_default(),
+                    env!("CARGO_PKG_VERSION"),
+                ),
         })
     }
     #[must_use]
@@ -296,7 +303,7 @@ pub(crate) fn runtime_mcp_servers(
     user_file: Option<&AbsolutePathBuf>,
     owner: Option<&Arc<crate::mcp::ElicitationOwner>>,
     remote_mcp: Option<&ra_executor::EnvironmentManager>,
-) -> crate::mcp::ProductMcpServers {
+) -> crate::mcp::RuntimeMcpPlan {
     let mut plan = crate::mcp::product_mcp_servers_with_owner(
         catalog,
         config.cwd.as_path(),
@@ -313,5 +320,17 @@ pub(crate) fn runtime_mcp_servers(
         user_file,
         config.features.enabled(Feature::ToolCallMcpElicitation),
     );
-    plan
+    crate::mcp::configure_auth_status(
+        config.home.as_path(),
+        plan,
+        catalog,
+        config.mcp_oauth_credentials_store_mode,
+        if config.features.enabled(Feature::SecretAuthStorage) {
+            ra_config::AuthKeyringBackendKind::Secrets
+        } else {
+            ra_config::AuthKeyringBackendKind::Direct
+        },
+        &config.http_client_factory,
+        remote_mcp,
+    )
 }

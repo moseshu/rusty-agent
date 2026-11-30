@@ -167,18 +167,19 @@ pub use granular_approval::GranularApprovalConfig;
 pub use project_trust::{ProjectTrustLookup, ProjectTrustPath};
 pub use types::{
     AgentsOverviewGrouping, AnalyticsConfigToml, AppConfig, AppLinkConfig, AppLinksConfig,
-    AppToolConfig, AppToolsConfig, AppsConfigToml, AppsDefaultConfig, CopyOnSelect,
-    DEFAULT_MEMORIES_MAX_RAW_MEMORIES_FOR_CONSOLIDATION, DEFAULT_MEMORIES_MAX_ROLLOUT_AGE_DAYS,
-    DEFAULT_MEMORIES_MAX_ROLLOUTS_PER_STARTUP, DEFAULT_MEMORIES_MAX_UNUSED_DAYS,
-    DEFAULT_MEMORIES_MIN_RATE_LIMIT_REMAINING_PERCENT, DEFAULT_MEMORIES_MIN_ROLLOUT_IDLE_HOURS,
-    DEFAULT_OTEL_ENVIRONMENT, DEFAULT_TERMINAL_RESIZE_REFLOW_FALLBACK_MAX_ROWS,
-    ExternalConfigMigrationPrompts, FeedbackConfigToml, History, HistoryPersistence,
-    MemoriesConfig, MemoriesToml, ModelAvailabilityNuxConfig, Notice, NotificationCondition,
-    NotificationMethod, Notifications, OAuthCredentialsStoreMode, OtelConfig, OtelConfigToml,
-    OtelExporterKind, OtelHttpProtocol, OtelTlsConfig, ResumeCwdMode, RightClickPaste,
-    SandboxWorkspaceWrite, SessionPickerViewMode, ToolSuggestConfig, ToolSuggestDisabledTool,
-    ToolSuggestDiscoverable, ToolSuggestDiscoverableType, Tui, TuiNotificationSettings,
-    TuiPetAnchor, UriBasedFileOpener, WindowsSandboxModeToml, WindowsToml,
+    AppToolConfig, AppToolsConfig, AppsConfigToml, AppsDefaultConfig, AuthKeyringBackendKind,
+    CopyOnSelect, DEFAULT_MEMORIES_MAX_RAW_MEMORIES_FOR_CONSOLIDATION,
+    DEFAULT_MEMORIES_MAX_ROLLOUT_AGE_DAYS, DEFAULT_MEMORIES_MAX_ROLLOUTS_PER_STARTUP,
+    DEFAULT_MEMORIES_MAX_UNUSED_DAYS, DEFAULT_MEMORIES_MIN_RATE_LIMIT_REMAINING_PERCENT,
+    DEFAULT_MEMORIES_MIN_ROLLOUT_IDLE_HOURS, DEFAULT_OTEL_ENVIRONMENT,
+    DEFAULT_TERMINAL_RESIZE_REFLOW_FALLBACK_MAX_ROWS, ExternalConfigMigrationPrompts,
+    FeedbackConfigToml, History, HistoryPersistence, MemoriesConfig, MemoriesToml,
+    ModelAvailabilityNuxConfig, Notice, NotificationCondition, NotificationMethod, Notifications,
+    OAuthCredentialsStoreMode, OtelConfig, OtelConfigToml, OtelExporterKind, OtelHttpProtocol,
+    OtelTlsConfig, ResumeCwdMode, RightClickPaste, SandboxWorkspaceWrite, SessionPickerViewMode,
+    ToolSuggestConfig, ToolSuggestDisabledTool, ToolSuggestDiscoverable,
+    ToolSuggestDiscoverableType, Tui, TuiNotificationSettings, TuiPetAnchor, UriBasedFileOpener,
+    WindowsSandboxModeToml, WindowsToml,
 };
 
 mod application_requirements;

@@ -195,6 +195,8 @@ aws-types = "1"
 # OS credential stores and the age-encrypted local secrets file, as Codex keyring-store and
 # secrets use them. Native keyring backends are selected per target in ra-keyring-store.
 keyring = { version = "3.6", default-features = false }
+# OAuth token and request types shared with RMCP's authorization support.
+oauth2 = { version = "5", default-features = false }
 age = "0.12.1"
 zeroize = "1.8.2"
 # Gateway OAuth: the loopback callback listener and the legacy browser handoff, as Codex login uses them.

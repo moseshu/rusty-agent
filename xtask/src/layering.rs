@@ -280,6 +280,7 @@ const ALLOWED_INTERNAL_DEPS: &[(&str, &[&str])] = &[
             "ra-http",
             "ra-aws-auth",
             "ra-keyring-store",
+            "ra-secrets",
             "ra-login",
             "ra-filesystem",
             "ra-executor",

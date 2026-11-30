@@ -42,6 +42,10 @@ ra-core = { workspace = true }
 ra-model = { workspace = true }
 ra-aws-auth = { workspace = true }
 ra-keyring-store = { workspace = true }
+ra-secrets = { workspace = true }
+oauth2 = { workspace = true }
+# Matches ra-mcp; `auth` adds RMCP's OAuth discovery and authorization manager.
+rmcp = { version = "=3.9.0", default-features = false, features = ["auth"] }
 ra-login = { workspace = true }
 rand = { workspace = true }
 ra-runtime = { workspace = true }
@@ -78,3 +82,7 @@ tar = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true }
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

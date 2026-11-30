@@ -63,6 +63,7 @@ local upstream checkouts used for the port; each file lists its original source.
 | --- | --- | --- | --- |
 | `crates/ra-model/src/openai/responses/websocket.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/{codex-api/src/endpoint/responses_websocket.rs,core/src/{client,responses_retry}.rs} |
 | `crates/ra-coding/src/config/model_auth.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/login/src/auth/external_bearer.rs (command-backed provider token and cache) |
+| `crates/ra-coding/src/config/auth_keyring.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/core/src/config/auth_keyring.rs |
 | `crates/ra-coding/src/config/model_catalog_remote.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/{models-manager/src/{manager,cache}.rs,model-provider/src/{models_endpoint,models_identity}.rs,codex-api/src/endpoint/models.rs} |
 | `crates/ra-aws-auth/src/lib.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/aws-auth/src/lib.rs |
 | `crates/ra-aws-auth/src/config.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/aws-auth/src/config.rs |
@@ -496,6 +497,7 @@ An optional final license column overrides the default Apache-2.0 source license
 | `crates/ra-executor/src/capability_discovery_cache.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/exec-server/src/capability_discovery_cache.rs |
 | `crates/ra-executor/src/client/connection_failure.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/exec-server/src/client/connection_failure.rs |
 | `crates/ra-executor/src/client/rpc_http.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/exec-server/src/client/{rpc_http_client,http_response_body_stream}.rs |
+| `crates/ra-executor/src/http_client.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/exec-server/src/client_api.rs::HttpClient; codex-rs/exec-server/src/client/{route_aware_http_client,rpc_http_client}.rs; codex-rs/exec-server/src/client.rs::LazyRemoteExecServerClient |
 | `crates/ra-executor/src/client.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/exec-server/src/{client,client_recovery,client_refresh}.rs (filesystem-facing direct transport subset) |
 | `crates/ra-executor/src/environment/config.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/exec-server/src/environment_config.rs::discover_http_mcp_servers; codex-rs/exec-server/src/client.rs::read_environment_config |
 | `crates/ra-executor/src/client_api.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/exec-server/src/client_api.rs |
@@ -796,6 +798,15 @@ An optional final license column overrides the default Apache-2.0 source license
 | `crates/ra-mcp/src/client/http/headers_helper.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/http_headers.rs (connection cache, refresh and parsing) |
 | `crates/ra-mcp/src/client/http/headers_helper/challenge.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/www_authenticate.rs (Bearer insufficient-scope detection) |
 | `crates/ra-coding/src/mcp/product/executor_http.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/codex-mcp/src/{executor_environment_http_client,rmcp_client}.rs |
+| `crates/ra-coding/src/mcp/oauth.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/oauth.rs |
+| `crates/ra-coding/src/mcp/oauth/auth_status.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/auth_status.rs |
+| `crates/ra-coding/src/mcp/oauth/callback.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/oauth_callback.rs |
+| `crates/ra-coding/src/mcp/oauth/discovery.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/oauth_discovery.rs |
+| `crates/ra-coding/src/mcp/oauth/http_client.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/{oauth_http_client,utils}.rs; codex-rs/rmcp-client/src/http_client_adapter.rs::StreamableHttpRedirectMode |
+| `crates/ra-coding/src/mcp/oauth/refresh_lock.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/oauth/refresh_lock.rs |
+| `crates/ra-coding/src/mcp/oauth/resolved_store.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/oauth/resolved_store.rs |
+| `crates/ra-coding/src/mcp/oauth/status.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/codex-mcp/src/mcp/auth.rs::compute_auth_status |
+| `crates/ra-coding/src/mcp/oauth/store_lock.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/oauth/store_lock.rs |
 | `crates/ra-coding/src/mcp/product/headers_helper_process.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/http_headers.rs (local helper process) |
 | `tests/it-mcp/tests/http/headers_helper.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/http_headers_tests.rs (helper retry, caching and cancellation contracts) |
 | `crates/ra-mcp/src/client/elicitation.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/elicitation_client_service.rs and rmcp_client.rs (MCP elicitation and active-time deadline) |

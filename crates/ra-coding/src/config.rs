@@ -33,6 +33,7 @@ pub use ra_config::{
 
 mod agent_role_config;
 mod amazon_bedrock;
+mod auth_keyring;
 pub mod catalog;
 pub(crate) mod gateway_auth;
 mod model_auth;

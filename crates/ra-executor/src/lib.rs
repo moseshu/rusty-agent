@@ -56,6 +56,7 @@ mod environment;
 mod environment_provider;
 mod environment_toml;
 mod error;
+mod http_client;
 mod local_environment_info;
 mod remote_file_system;
 mod shell_environment;
@@ -71,6 +72,7 @@ pub use environment_provider::{
     DefaultEnvironmentProvider, EnvironmentProvider, EnvironmentProviderFuture,
 };
 pub use error::ExecServerError;
+pub use http_client::{HttpClient, RouteAwareHttpClient};
 pub use ra_exec::filesystem::{ExecServerRuntimeOptions, LinuxSandboxPidNamespace};
 
 pub use ra_executor_protocol::capabilities;

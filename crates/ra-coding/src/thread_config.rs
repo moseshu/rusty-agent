@@ -16,7 +16,7 @@ use tokio_util::task::AbortOnDropHandle;
 use crate::{
     config::{Config, ConfigBuilder},
     hooks::ProductHookRuntime,
-    mcp::{CodingMcpRuntime, ProductMcpServers},
+    mcp::{CodingMcpRuntime, RuntimeMcpPlan},
     plugins::{PluginServices, PluginSnapshot},
     thread_executor_mcp::{
         ExecutorMcpReadiness, ExecutorMcpSelection, StartupRetry, ThreadMcpDiscovery,
@@ -185,7 +185,7 @@ impl ThreadConfigRefresh {
             McpToolNaming::Original
         };
         CodingMcpRuntime::new_with_owner(
-            plan.servers,
+            plan,
             McpDiscoveryOptions::new().with_naming(naming),
             Some(owner),
             remote_mcp,
@@ -243,7 +243,7 @@ impl ThreadConfigRefresh {
             Some((discovery, &selection, &readiness)),
         )
         .await;
-        if let Err(error) = Box::pin(mcp.replace_mcp_servers_with(plan.servers, |publish| {
+        if let Err(error) = Box::pin(mcp.replace_mcp_servers_with(plan, |publish| {
             publish();
             state.selection = selection;
             readiness.sync_watchers(
@@ -373,7 +373,7 @@ impl ThreadConfigRefresh {
             };
             let published = if let Some((mcp, plan)) = plan {
                 // The publication owns a complete config snapshot.
-                match Box::pin(mcp.replace_mcp_servers_with(plan.servers, |publish_mcp| {
+                match Box::pin(mcp.replace_mcp_servers_with(plan, |publish_mcp| {
                     self.plugins.publish_runtime_if_current(generation, || {
                         publish_mcp();
                         publish_config();
@@ -421,7 +421,7 @@ async fn mcp_plan(
         &ExecutorMcpSelection,
         &ExecutorMcpReadiness,
     )>,
-) -> ProductMcpServers {
+) -> RuntimeMcpPlan {
     let plugin_config = config.plugin_runtime_config();
     let outcome = plugins
         .plugins_for_config(&plugin_config.plugins_config_input())

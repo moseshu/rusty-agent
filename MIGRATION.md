@@ -2556,3 +2556,41 @@ and ignores them. Remaining differences: malformed arguments are reported with t
 `Invalid arguments` diagnostic rather than Codex's `failed to parse function arguments`, and with
 the feature off a `sandbox_permissions` of `with_additional_permissions` is refused as an
 unadvertised value before the policy sees it.
+
+### MCP server authentication status and OAuth credential storage
+
+`mcpServerStatus/list` now reports each product MCP server's `authStatus` instead of a fixed
+`"unsupported"`. The values follow Codex: `unknown`, `unsupported`, `notLoggedIn`, `bearerToken`
+and `oAuth`. Stdio and disabled servers report `unsupported`; a `bearer_token_env_var` or a
+configured `Authorization` header reports `bearerToken`; usable stored OAuth credentials report
+`oAuth`, and stored credentials that are expired and cannot refresh report `notLoggedIn`.
+Otherwise the listing performs OAuth metadata discovery through the server's own route (local
+route pool or owning executor) with Codex's timeouts: a server that publishes OAuth metadata
+reports `notLoggedIn`, one that does not reports `unsupported`, and a discovery failure reports
+`unknown`. A configured server whose executor is missing stays visible with failed runtime
+status and `unknown` authentication status. If a reconnect invalidates an enabled HTTP server's
+status probe during listing, that listing reports `unknown`. Disabled servers report
+`unsupported` without discovery. Status reads wait for credential-store locks on Tokio's blocking
+pool. Discovery logs omit raw URLs and upstream error details. The scoped RMCP log suppression
+also covers HTTP transport warnings emitted during discovery.
+HTTP headers helpers are local-only and status queries never execute them. For local servers with
+a helper, existing credentials can determine the status. An inconclusive check or a remote
+declaration rejected for configuring a helper reports `unknown`.
+Enterprise-managed (`ema_auth`) servers report
+`notLoggedIn` once registered, because the account that Codex scopes those credentials to does
+not exist here; without a registration they report `unsupported`.
+
+MCP OAuth credentials are read with Codex's store policy (`mcp_oauth_credentials_store`:
+`auto`, `file` or `keyring`) and keyring backend (`secret_auth_storage` selects the encrypted
+secrets file). Codex resolves the credential directory from the process-wide `CODEX_HOME`; here
+it is the configured product home, so `.credentials.json`, `mcp-oauth-locks/` and
+`secrets/mcp_oauth.age` live beside the rest of that home's state. Direct keyring entries use the
+service name `Rusty Agent MCP Credentials`. Interactive login and token refresh are not part of
+this change.
+
+`PluginRuntimeConfig` gains the public field `mcp_oauth_credentials_store_mode`; code that builds
+it with a struct literal must set it, normally from `Config::plugin_runtime_config()`.
+`ra_config::AuthKeyringBackendKind` and `Config::auth_keyring_backend_kind()` are new.
+`ra_executor` gains the `HttpClient` capability trait, a local `RouteAwareHttpClient` and
+`Environment::get_http_client()`, as in Codex's exec-server; `HttpResponseBodyStream` can now
+also carry a local response body.

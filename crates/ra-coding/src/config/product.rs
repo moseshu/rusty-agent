@@ -3756,12 +3756,13 @@ impl Config {
             cwd: self.cwd.clone(),
             home: self.codex_home.clone(),
             http_client_factory: self.http_client_factory(),
+            mcp_oauth_credentials_store_mode: self.mcp_oauth_credentials_store_mode,
         }
     }
 }
 
 const LOCAL_DEV_BUILD_VERSION: &str = "0.0.0";
-fn resolve_mcp_oauth_credentials_store_mode(
+pub(crate) fn resolve_mcp_oauth_credentials_store_mode(
     configured: OAuthCredentialsStoreMode,
     package_version: &str,
 ) -> OAuthCredentialsStoreMode {

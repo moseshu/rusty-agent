@@ -3,8 +3,12 @@
 
 use std::{
     collections::HashMap,
+    pin::Pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
 };
+
+use bytes::Bytes;
+use futures::{Stream, StreamExt};
 
 use serde_json::Value;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
@@ -99,8 +103,18 @@ impl HttpBodyRoutes {
     }
 }
 
-/// Request-scoped body returned by an executor HTTP request.
-pub struct HttpResponseBodyStream {
+/// Request-scoped body returned by an HTTP request.
+///
+/// Remote bodies arrive as ordered executor notifications; local bodies read the response
+/// directly. Both expose the same chunk API, as in the source `HttpClient` capability.
+pub struct HttpResponseBodyStream(BodySource);
+
+enum BodySource {
+    Remote(RemoteBody),
+    Local(Pin<Box<dyn Stream<Item = Result<Bytes, ra_http::HttpError>> + Send>>),
+}
+
+struct RemoteBody {
     inner: Arc<Inner>,
     request_id: String,
     receiver: mpsc::Receiver<BodyDelta>,
@@ -109,8 +123,42 @@ pub struct HttpResponseBodyStream {
 }
 
 impl HttpResponseBodyStream {
+    /// Creates an in-memory response stream from pre-buffered chunks.
+    ///
+    /// This is useful for [`crate::HttpClient`] implementations that already own the response
+    /// bytes, including lightweight test clients.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn from_chunks(chunks: Vec<Vec<u8>>) -> Self {
+        let body = futures::stream::iter(
+            chunks
+                .into_iter()
+                .map(|chunk| Ok::<Bytes, ra_http::HttpError>(chunk.into())),
+        );
+        Self(BodySource::Local(Box::pin(body)))
+    }
+
+    pub(crate) fn local(response: ra_http::HttpResponse) -> Self {
+        Self(BodySource::Local(Box::pin(response.bytes_stream())))
+    }
+
     /// Receives the next body chunk or EOF. A truncated or invalid body returns an error.
     pub async fn recv(&mut self) -> Result<Option<Vec<u8>>, ExecServerError> {
+        match &mut self.0 {
+            BodySource::Local(body) => match body.next().await {
+                Some(Ok(bytes)) => Ok(Some(bytes.to_vec())),
+                Some(Err(error)) => Err(ExecServerError::HttpRequest(
+                    error.without_url().to_string(),
+                )),
+                None => Ok(None),
+            },
+            BodySource::Remote(body) => body.recv().await,
+        }
+    }
+}
+
+impl RemoteBody {
+    async fn recv(&mut self) -> Result<Option<Vec<u8>>, ExecServerError> {
         if self.finished {
             return Ok(None);
         }
@@ -144,7 +192,7 @@ impl HttpResponseBodyStream {
     }
 }
 
-impl Drop for HttpResponseBodyStream {
+impl Drop for RemoteBody {
     fn drop(&mut self) {
         if !self.finished {
             self.finish();
@@ -181,13 +229,13 @@ impl ExecServerClient {
             },
         );
         // Own the route even while awaiting headers, so cancellation releases it.
-        let body = HttpResponseBodyStream {
+        let body = HttpResponseBodyStream(BodySource::Remote(RemoteBody {
             inner: Arc::clone(&self.inner),
             request_id,
             receiver,
             next_seq: 1,
             finished: false,
-        };
+        }));
         let response = self.call_http_request(&connection, &params).await?;
         Ok((response, body))
     }

@@ -34,7 +34,7 @@ use ra_protocol::{
     frame::JsonRpcErrorObject,
     server::{
         McpRuntimeControl,
-        protocol::{McpServerConnectionStatus as Status, McpServerStatus},
+        protocol::{McpAuthStatus, McpServerConnectionStatus as Status, McpServerStatus},
     },
 };
 use tokio::sync::{broadcast, watch};
@@ -45,6 +45,7 @@ mod elicitation;
 pub(crate) use elicitation::ElicitationOwner;
 mod hook_catalog;
 mod live_tool_catalog;
+pub mod oauth;
 mod product;
 mod tool_catalog_cache;
 pub(crate) use approval::{McpApprovalKey, McpApprovalState};
@@ -57,6 +58,69 @@ pub(crate) fn configure_tool_list_refresh(servers: &mut [McpServerConfig]) {
         if let Some(listing) = &mut server.catalog_listing {
             listing.refresh_after_notification = true;
         }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct RuntimeMcpPlan {
+    pub(crate) servers: Vec<McpServerConfig>,
+    pub(crate) unavailable: Vec<(String, String)>,
+    pub(crate) unavailable_status: BTreeMap<String, McpServerStatus>,
+}
+
+/// Builds authentication inventory from the same catalog as the connection registrations.
+pub(crate) fn configure_auth_status(
+    home: &std::path::Path,
+    plan: ProductMcpServers,
+    catalog: &ra_mcp::ResolvedMcpCatalog,
+    store_mode: ra_config::OAuthCredentialsStoreMode,
+    keyring_backend_kind: ra_config::AuthKeyringBackendKind,
+    http_client_factory: &ra_http::HttpClientFactory,
+    remote_mcp: Option<&ra_executor::EnvironmentManager>,
+) -> RuntimeMcpPlan {
+    let local_http_client: Arc<dyn ra_executor::HttpClient> = Arc::new(
+        ra_executor::RouteAwareHttpClient::new(http_client_factory.clone()),
+    );
+    let ProductMcpServers {
+        mut servers,
+        unavailable,
+    } = plan;
+    let resolved: BTreeMap<_, _> = catalog.servers().collect();
+    for server in &mut servers {
+        let name = server.server.name();
+        let Some(resolved) = resolved.get(name) else {
+            continue;
+        };
+        server.auth_status = Some(Arc::new(oauth::AuthStatusProbe::new(
+            home,
+            name,
+            resolved,
+            store_mode,
+            keyring_backend_kind,
+            &local_http_client,
+            remote_mcp,
+        )));
+    }
+    let unavailable_status = unavailable
+        .iter()
+        .filter_map(|(name, _)| {
+            let server = resolved.get(name.as_str())?;
+            let config = server.config();
+            let (connection, auth) = if config.enabled {
+                (Status::Failed, oauth::unavailable_auth_status(config))
+            } else {
+                (Status::Disabled, McpAuthStatus::Unsupported)
+            };
+            Some((
+                name.clone(),
+                McpServerStatus::new(name, connection).with_auth_status(auth),
+            ))
+        })
+        .collect();
+    RuntimeMcpPlan {
+        servers,
+        unavailable,
+        unavailable_status,
     }
 }
 
@@ -141,6 +205,7 @@ pub struct McpServerConfig {
     shared_catalog_key: Option<CacheKey>,
     startup_readiness: McpStartupReadiness,
     catalog_listing: Option<CatalogListing>,
+    auth_status: Option<Arc<oauth::AuthStatusProbe>>,
 }
 impl McpServerConfig {
     /// Registers a reconnectable server without opening its transport.
@@ -159,6 +224,7 @@ impl McpServerConfig {
             shared_catalog_key: None,
             startup_readiness: McpStartupReadiness::Connection,
             catalog_listing: None,
+            auth_status: None,
         }
     }
     /// The connection identity this registration carries, if any.
@@ -265,6 +331,7 @@ struct BindingView {
     product_policy: Option<Arc<approval::ProductMcpPolicy>>,
     startup_readiness: McpStartupReadiness,
     catalog_listing: Option<CatalogListing>,
+    auth_status: Option<Arc<oauth::AuthStatusProbe>>,
 }
 impl BindingView {
     fn client(&self, client: ra_mcp::client::McpClient) -> ra_mcp::client::McpClient {
@@ -300,13 +367,18 @@ struct EntryState {
     retry_not_before: Option<tokio::time::Instant>,
 }
 
+struct PublishedServers {
+    entries: Arc<Vec<Arc<Entry>>>,
+    unavailable_status: BTreeMap<String, McpServerStatus>,
+}
+
 /// A shared, explicitly selected coding-product MCP runtime and per-model-call tool resolver.
 /// The host must await shutdown while its Tokio runtime is still alive.
 pub struct CodingMcpRuntime {
     pub(crate) elicitation_owner: Option<Arc<ElicitationOwner>>,
     pub(crate) remote_mcp: Option<Arc<ra_executor::EnvironmentManager>>,
     // Readers capture one published set; replacement publishes a new one under `registry`.
-    entries: std::sync::RwLock<Arc<Vec<Arc<Entry>>>>,
+    servers: std::sync::RwLock<PublishedServers>,
     changes: broadcast::Sender<McpServerStatus>,
     discovery: McpDiscoveryOptions,
     tool_catalog_cache: ToolCatalogCache,
@@ -317,26 +389,38 @@ pub struct CodingMcpRuntime {
 impl CodingMcpRuntime {
     /// Creates a name-addressed product registry; duplicates fail before any connection opens.
     pub fn new(configs: Vec<McpServerConfig>, discovery: McpDiscoveryOptions) -> Result<Arc<Self>> {
-        Self::new_with_owner(configs, discovery, None, None)
+        Self::new_with_owner(
+            RuntimeMcpPlan {
+                servers: configs,
+                ..RuntimeMcpPlan::default()
+            },
+            discovery,
+            None,
+            None,
+        )
     }
 
     pub(crate) fn new_with_owner(
-        configs: Vec<McpServerConfig>,
+        plan: RuntimeMcpPlan,
         discovery: McpDiscoveryOptions,
         elicitation_owner: Option<Arc<ElicitationOwner>>,
         remote_mcp: Option<Arc<ra_executor::EnvironmentManager>>,
     ) -> Result<Arc<Self>> {
-        validate_configs(&configs)?;
+        validate_configs(&plan.servers)?;
         let (changes, _) = broadcast::channel(256);
         let tool_catalog_cache = ToolCatalogCache::default();
-        let entries = configs
+        let entries = plan
+            .servers
             .into_iter()
             .map(|config| Entry::new(config, changes.clone(), &tool_catalog_cache))
             .collect();
         Ok(Arc::new(Self {
             elicitation_owner,
             remote_mcp,
-            entries: std::sync::RwLock::new(Arc::new(entries)),
+            servers: std::sync::RwLock::new(PublishedServers {
+                entries: Arc::new(entries),
+                unavailable_status: plan.unavailable_status,
+            }),
             changes,
             discovery,
             tool_catalog_cache,
@@ -346,9 +430,10 @@ impl CodingMcpRuntime {
     }
 
     fn entries(&self) -> Arc<Vec<Arc<Entry>>> {
-        self.entries
+        self.servers
             .read()
             .unwrap_or_else(PoisonError::into_inner)
+            .entries
             .clone()
     }
 
@@ -362,10 +447,16 @@ impl CodingMcpRuntime {
         &self,
         configs: Vec<McpServerConfig>,
     ) -> Result<Vec<McpServerStatus>> {
-        self.replace_mcp_servers_with(configs, |publish| {
-            publish();
-            true
-        })
+        self.replace_mcp_servers_with(
+            RuntimeMcpPlan {
+                servers: configs,
+                ..RuntimeMcpPlan::default()
+            },
+            |publish| {
+                publish();
+                true
+            },
+        )
         .await?;
         Ok(self.get_mcp_status())
     }
@@ -374,19 +465,19 @@ impl CodingMcpRuntime {
     /// The callback returns false if a newer configuration already owns publication.
     pub(crate) async fn replace_mcp_servers_with(
         &self,
-        configs: Vec<McpServerConfig>,
+        plan: RuntimeMcpPlan,
         commit: impl FnOnce(Box<dyn FnOnce() + '_>) -> bool + Send,
     ) -> Result<bool> {
-        validate_configs(&configs)?;
+        validate_configs(&plan.servers)?;
         // Hold the registry from reading the current set until the replaced entries are stopped,
         // so concurrent replacements and lifecycle commands see one consistent set.
         let registry = Arc::clone(&self.registry).lock_owned().await;
         let previous = self.entries();
         let mut retained = std::collections::HashSet::new();
-        let mut next = Vec::with_capacity(configs.len());
+        let mut next = Vec::with_capacity(plan.servers.len());
         let mut added = Vec::new();
         let mut view_updates = Vec::new();
-        for config in configs {
+        for config in plan.servers {
             // A registration enabled by configuration again gets a fresh entry; a runtime toggle
             // of a retained entry survives the refresh.
             let existing = (config.enabled && config.identity.is_some())
@@ -408,6 +499,7 @@ impl CodingMcpRuntime {
                         product_policy: config.product_policy,
                         startup_readiness: config.startup_readiness,
                         catalog_listing: config.catalog_listing,
+                        auth_status: config.auth_status,
                     },
                 ));
                 retained.insert(Arc::as_ptr(entry).addr());
@@ -426,11 +518,14 @@ impl CodingMcpRuntime {
         let started = self.started.load(std::sync::atomic::Ordering::Acquire);
         let applied = commit(Box::new(|| {
             // Publish before the old entries are stopped so no model call captures a removed one.
-            let mut entries = self.entries.write().unwrap_or_else(PoisonError::into_inner);
+            let mut servers = self.servers.write().unwrap_or_else(PoisonError::into_inner);
             for (entry, view) in view_updates {
                 *entry.view.lock().unwrap_or_else(PoisonError::into_inner) = view;
             }
-            *entries = Arc::new(next);
+            *servers = PublishedServers {
+                entries: Arc::new(next),
+                unavailable_status: plan.unavailable_status,
+            };
         }));
         if !applied {
             return Ok(false);
@@ -741,6 +836,7 @@ impl Entry {
                 product_policy: config.product_policy,
                 startup_readiness: config.startup_readiness,
                 catalog_listing: config.catalog_listing,
+                auth_status: config.auth_status,
             }),
             identity: config.identity,
             configured_enabled: config.enabled,
@@ -771,6 +867,120 @@ impl Entry {
             automatic_retry: config.automatic_retry,
             startup_trigger: watch::channel(false).0,
         })
+    }
+    fn inventory(self: Arc<Self>, full: bool) -> BoxFuture<'static, McpServerStatus> {
+        let entry = self;
+        let (mut status, generation) = entry.snapshot_with_generation();
+        let view = entry.binding_view();
+        let auth_status = view.auth_status.clone();
+        if let Some(plugin_id) = view
+            .product_policy
+            .as_ref()
+            .and_then(|policy| policy.plugin_id.clone())
+        {
+            status = status.with_plugin_id(plugin_id);
+        }
+        let client = entry
+            .ready()
+            .then(|| entry.server.current_client().ok())
+            .flatten()
+            .map(|client| view.client(client));
+        let (live, cancel, enabled) = {
+            let state = entry.state.lock().unwrap_or_else(PoisonError::into_inner);
+            (
+                state.live_tool_catalog.clone(),
+                state.startup_cancel.clone(),
+                state.enabled,
+            )
+        };
+        let auth_cancel = cancel.clone();
+        let auth_entry = Arc::clone(&entry);
+        let inventory = async move {
+            if entry.snapshot_with_generation().1 != generation {
+                return entry.snapshot();
+            }
+            let Some(client) = client else {
+                return status;
+            };
+            let info = client.server_initialize_result();
+            let status = status.with_server_info(
+                serde_json::to_value(&info.server_info).unwrap_or_default(),
+                serde_json::to_value(&info.capabilities).unwrap_or_default(),
+            );
+            let tools = match view.catalog_listing {
+                Some(listing) => {
+                    let result = tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => return entry.snapshot(),
+                        result = live.get(&client, listing) => result,
+                    };
+                    match result {
+                        Ok(catalog) => {
+                            let Some((catalog, _)) =
+                                entry.record_catalog(generation, &cancel, &view, &client, catalog)
+                            else {
+                                return entry.snapshot();
+                            };
+                            Ok(catalog.tools())
+                        }
+                        Err(error) => Err(error),
+                    }
+                }
+                None => client.list_tools().await,
+            };
+            let status = match tools {
+                Ok(tools) => status.with_tools(
+                    tools
+                        .into_iter()
+                        .map(|tool| {
+                            (
+                                tool.name.to_string(),
+                                serde_json::to_value(tool).unwrap_or_default(),
+                            )
+                        })
+                        .collect(),
+                    None,
+                ),
+                Err(error) => status.with_tools(BTreeMap::new(), Some(error.to_string())),
+            };
+            let status = if full {
+                let resources = catalogs(&client).await.unwrap_or_default();
+                status.with_resources(resources.0, resources.1)
+            } else {
+                status
+            };
+            let current_generation = entry
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .generation;
+            if current_generation == generation {
+                status
+            } else {
+                entry.snapshot()
+            }
+        };
+        async move {
+            let auth = inventory_auth_status(auth_status.as_deref(), enabled, &auth_cancel);
+            let (status, auth) = futures::join!(inventory, auth);
+            if auth_cancel.is_cancelled() {
+                return auth_entry.invalidated_inventory(auth_status.as_deref());
+            }
+            status.with_auth_status(auth)
+        }
+        .boxed()
+    }
+    fn invalidated_inventory(&self, probe: Option<&oauth::AuthStatusProbe>) -> McpServerStatus {
+        let status = self.snapshot();
+        let Some(probe) = probe else {
+            return status;
+        };
+        let enabled = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .enabled;
+        status.with_auth_status(probe.invalidated_status(enabled))
     }
     fn filter(&self) -> ToolFilter {
         self.view
@@ -1167,9 +1377,10 @@ impl CodingMcpRuntime {
             .collect())
     }
     fn bindings(&self) -> Vec<(Arc<Entry>, BindingView)> {
-        self.entries
+        self.servers
             .read()
             .unwrap_or_else(PoisonError::into_inner)
+            .entries
             .iter()
             .map(|entry| (entry.clone(), entry.binding_view()))
             .collect()
@@ -1243,107 +1454,53 @@ impl ToolResolver for CodingMcpRuntime {
     }
 }
 
+async fn inventory_auth_status(
+    probe: Option<&oauth::AuthStatusProbe>,
+    enabled: bool,
+    cancel: &CancellationToken,
+) -> McpAuthStatus {
+    let Some(probe) = probe else {
+        return McpAuthStatus::Unsupported;
+    };
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => probe.invalidated_status(enabled),
+        status = probe.status(enabled) => status,
+    }
+}
+
 #[async_trait]
 impl McpRuntimeControl for CodingMcpRuntime {
     fn get_mcp_status(&self) -> Vec<McpServerStatus> {
-        self.get_mcp_status()
-    }
-    fn inventory(&self, name: &str, full: bool) -> BoxFuture<'static, McpServerStatus> {
-        let Some(entry) = self
-            .entries()
-            .iter()
-            .find(|entry| entry.server.name() == name)
-            .cloned()
-        else {
-            return futures::future::ready(McpServerStatus::new(name, Status::NotStarted)).boxed();
-        };
-        let (mut status, generation) = entry.snapshot_with_generation();
-        let view = entry.binding_view();
-        if let Some(plugin_id) = view
-            .product_policy
-            .as_ref()
-            .and_then(|policy| policy.plugin_id.clone())
-        {
-            status = status.with_plugin_id(plugin_id);
-        }
-        let client = entry
-            .ready()
-            .then(|| entry.server.current_client().ok())
-            .flatten()
-            .map(|client| view.client(client));
-        let (live, cancel) = {
-            let state = entry.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let (entries, unavailable) = {
+            let servers = self.servers.read().unwrap_or_else(PoisonError::into_inner);
             (
-                state.live_tool_catalog.clone(),
-                state.startup_cancel.clone(),
+                Arc::clone(&servers.entries),
+                servers.unavailable_status.clone(),
             )
         };
-        async move {
-            if entry.snapshot_with_generation().1 != generation {
-                return entry.snapshot();
+        entries
+            .iter()
+            .map(|entry| entry.snapshot())
+            .chain(unavailable.into_values())
+            .collect()
+    }
+    fn inventory(&self, name: &str, full: bool) -> BoxFuture<'static, McpServerStatus> {
+        let entry = {
+            let servers = self.servers.read().unwrap_or_else(PoisonError::into_inner);
+            if let Some(status) = servers.unavailable_status.get(name) {
+                return futures::future::ready(status.clone()).boxed();
             }
-            let Some(client) = client else {
-                return status;
-            };
-            let info = client.server_initialize_result();
-            let status = status.with_server_info(
-                serde_json::to_value(&info.server_info).unwrap_or_default(),
-                serde_json::to_value(&info.capabilities).unwrap_or_default(),
-            );
-            let tools = match view.catalog_listing {
-                Some(listing) => {
-                    let result = tokio::select! {
-                        biased;
-                        () = cancel.cancelled() => return entry.snapshot(),
-                        result = live.get(&client, listing) => result,
-                    };
-                    match result {
-                        Ok(catalog) => {
-                            let Some((catalog, _)) =
-                                entry.record_catalog(generation, &cancel, &view, &client, catalog)
-                            else {
-                                return entry.snapshot();
-                            };
-                            Ok(catalog.tools())
-                        }
-                        Err(error) => Err(error),
-                    }
-                }
-                None => client.list_tools().await,
-            };
-            let status = match tools {
-                Ok(tools) => status.with_tools(
-                    tools
-                        .into_iter()
-                        .map(|tool| {
-                            (
-                                tool.name.to_string(),
-                                serde_json::to_value(tool).unwrap_or_default(),
-                            )
-                        })
-                        .collect(),
-                    None,
-                ),
-                Err(error) => status.with_tools(BTreeMap::new(), Some(error.to_string())),
-            };
-            let status = if full {
-                let resources = catalogs(&client).await.unwrap_or_default();
-                status.with_resources(resources.0, resources.1)
-            } else {
-                status
-            };
-            let current_generation = entry
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .generation;
-            if current_generation == generation {
-                status
-            } else {
-                entry.snapshot()
-            }
-        }
-        .boxed()
+            servers
+                .entries
+                .iter()
+                .find(|entry| entry.server.name() == name)
+                .cloned()
+        };
+        let Some(entry) = entry else {
+            return futures::future::ready(McpServerStatus::new(name, Status::NotStarted)).boxed();
+        };
+        entry.inventory(full)
     }
     async fn reload_mcp_servers(&self) -> std::result::Result<(), JsonRpcErrorObject> {
         self.reload_mcp_servers()
