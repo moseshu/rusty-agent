@@ -21,6 +21,7 @@ use ra_config::McpServerTransportConfig;
 use ra_config::OAuthCredentialsStoreMode;
 use ra_executor::HttpClient;
 use ra_protocol::server::protocol::McpAuthStatus;
+use ra_protocol::server::protocol::McpServerStartupFailureReason;
 use tracing::warn;
 
 use super::McpAuthState;
@@ -122,6 +123,76 @@ impl AuthStatusProbe {
             warn!(server = %self.name, "failed to determine MCP authentication status");
             McpAuthStatus::Unknown
         }
+    }
+}
+
+impl AuthStatusProbe {
+    /// The stored-credential state the source reads after an authentication failure. It never
+    /// runs discovery or a headers helper.
+    pub(crate) async fn stored_auth_state(&self) -> Option<McpAuthState> {
+        if matches!(self.config.auth, McpServerAuth::EmaAuth) {
+            return None;
+        }
+        let McpServerTransportConfig::StreamableHttp {
+            url,
+            bearer_token_env_var,
+            http_headers,
+            env_http_headers,
+            ..
+        } = &self.config.transport
+        else {
+            return None;
+        };
+        let home = self.home.clone();
+        let credential_name = self.config.oauth_credential_name(&self.name).into_owned();
+        let url = url.clone();
+        let bearer_token_env_var = bearer_token_env_var.clone();
+        let http_headers = http_headers.clone();
+        let env_http_headers = env_http_headers.clone();
+        let store_mode = self.store_mode;
+        let keyring_backend_kind = self.keyring_backend_kind;
+        let state = tokio::task::spawn_blocking(move || {
+            super::determine_streamable_http_auth_status_from_credentials(
+                &home,
+                &credential_name,
+                &url,
+                bearer_token_env_var.as_deref(),
+                http_headers,
+                env_http_headers,
+                store_mode,
+                keyring_backend_kind,
+            )
+        })
+        .await;
+        if let Ok(Ok(state)) = state {
+            state
+        } else {
+            warn!(server = %self.name, "failed to read stored auth status for an MCP server");
+            None
+        }
+    }
+}
+
+/// Port of the source's `mcp_startup_failure_reason`: only an authentication failure with
+/// existing or rejected OAuth credentials requires reauthentication.
+pub(crate) fn startup_failure_reason(
+    auth_state: Option<McpAuthState>,
+    authentication_required: bool,
+) -> Option<McpServerStartupFailureReason> {
+    if !authentication_required {
+        return None;
+    }
+    match auth_state {
+        Some(
+            McpAuthState::LoggedOut(McpLoginRequirement::Reauthentication) | McpAuthState::OAuth,
+        ) => Some(McpServerStartupFailureReason::ReauthenticationRequired),
+        Some(
+            McpAuthState::Unsupported
+            | McpAuthState::Unknown
+            | McpAuthState::LoggedOut(McpLoginRequirement::Login)
+            | McpAuthState::BearerToken,
+        )
+        | None => None,
     }
 }
 

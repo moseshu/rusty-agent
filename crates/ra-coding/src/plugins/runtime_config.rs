@@ -304,12 +304,31 @@ pub(crate) fn runtime_mcp_servers(
     owner: Option<&Arc<crate::mcp::ElicitationOwner>>,
     remote_mcp: Option<&ra_executor::EnvironmentManager>,
 ) -> crate::mcp::RuntimeMcpPlan {
+    let keyring_backend_kind = if config.features.enabled(Feature::SecretAuthStorage) {
+        ra_config::AuthKeyringBackendKind::Secrets
+    } else {
+        ra_config::AuthKeyringBackendKind::Direct
+    };
+    let oauth = crate::mcp::oauth::OAuthConnectionPolicy {
+        home: config.home.to_path_buf(),
+        store_mode: config.mcp_oauth_credentials_store_mode,
+        keyring_backend_kind,
+        refresh_mode: if config
+            .features
+            .enabled(Feature::McpOAuthRefreshCoordination)
+        {
+            crate::mcp::oauth::McpOAuthRefreshMode::Coordinated
+        } else {
+            crate::mcp::oauth::McpOAuthRefreshMode::Legacy
+        },
+    };
     let mut plan = crate::mcp::product_mcp_servers_with_owner(
         catalog,
         config.cwd.as_path(),
         &config.http_client_factory,
         owner,
         remote_mcp,
+        Some(&oauth),
     );
     if config.features.enabled(Feature::McpToolListChanged) {
         crate::mcp::configure_tool_list_refresh(&mut plan.servers);
@@ -325,11 +344,7 @@ pub(crate) fn runtime_mcp_servers(
         plan,
         catalog,
         config.mcp_oauth_credentials_store_mode,
-        if config.features.enabled(Feature::SecretAuthStorage) {
-            ra_config::AuthKeyringBackendKind::Secrets
-        } else {
-            ra_config::AuthKeyringBackendKind::Direct
-        },
+        keyring_backend_kind,
         &config.http_client_factory,
         remote_mcp,
     )

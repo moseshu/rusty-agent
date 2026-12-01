@@ -34,7 +34,10 @@ use ra_protocol::{
     frame::JsonRpcErrorObject,
     server::{
         McpRuntimeControl,
-        protocol::{McpAuthStatus, McpServerConnectionStatus as Status, McpServerStatus},
+        protocol::{
+            McpAuthStatus, McpServerConnectionStatus as Status, McpServerStartupFailureReason,
+            McpServerStatus,
+        },
     },
 };
 use tokio::sync::{broadcast, watch};
@@ -182,6 +185,32 @@ pub fn product_mcp_servers_with_executor_for_test(
         manager.http_client_factory(),
         None,
         Some(manager),
+        None,
+    )
+}
+/// Executor-routed registrations whose servers may connect with stored OAuth credentials.
+#[cfg(feature = "test-api")]
+#[doc(hidden)]
+pub fn product_mcp_servers_with_executor_and_oauth_for_test(
+    catalog: &ra_mcp::ResolvedMcpCatalog,
+    cwd: &std::path::Path,
+    manager: &ra_executor::EnvironmentManager,
+    home: &std::path::Path,
+    store_mode: ra_config::OAuthCredentialsStoreMode,
+) -> ProductMcpServers {
+    let policy = oauth::OAuthConnectionPolicy {
+        home: home.to_path_buf(),
+        store_mode,
+        keyring_backend_kind: ra_config::AuthKeyringBackendKind::Direct,
+        refresh_mode: oauth::McpOAuthRefreshMode::Legacy,
+    };
+    product_mcp_servers_with_owner(
+        catalog,
+        cwd,
+        manager.http_client_factory(),
+        None,
+        Some(manager),
+        Some(&policy),
     )
 }
 use startup::{DeferredClient, startup_error_display};
@@ -206,7 +235,52 @@ pub struct McpServerConfig {
     startup_readiness: McpStartupReadiness,
     catalog_listing: Option<CatalogListing>,
     auth_status: Option<Arc<oauth::AuthStatusProbe>>,
+    oauth: Option<OAuthReuse>,
 }
+
+/// The stored OAuth state of a registration, used to decide whether a live connection is reused.
+pub(crate) struct OAuthReuse {
+    pub(crate) factory: oauth::SharedOAuthConnectionFactory,
+    /// The credentials read when the registration was built.
+    pub(crate) startup_credentials:
+        std::result::Result<Option<oauth::StoredOAuthTokens>, OAuthSnapshotError>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) enum OAuthSnapshotError {
+    Contended,
+    Unreadable,
+}
+
+impl OAuthReuse {
+    /// The source's rule: an unchanged registration keeps its connection unless the stored
+    /// credentials it manages were removed; otherwise the live connection must already manage
+    /// the credentials now stored, so a refresh by that connection does not force a reconnect
+    /// while a new login does.
+    async fn reusable_for(&self, desired: &Self) -> bool {
+        let Ok(desired) = &desired.startup_credentials else {
+            return true;
+        };
+        if self
+            .startup_credentials
+            .as_ref()
+            .is_ok_and(|current| current == desired)
+        {
+            if desired.is_some() {
+                return true;
+            }
+            return !matches!(
+                self.factory.managed_credentials().now_or_never(),
+                Some(Some(Some(_)))
+            );
+        }
+        match self.factory.managed_credentials().await {
+            Some(live) => live.as_ref() == desired.as_ref(),
+            None => false,
+        }
+    }
+}
+
 impl McpServerConfig {
     /// Registers a reconnectable server without opening its transport.
     pub fn new(server: Arc<dyn McpRuntimeServer>) -> Self {
@@ -225,6 +299,7 @@ impl McpServerConfig {
             startup_readiness: McpStartupReadiness::Connection,
             catalog_listing: None,
             auth_status: None,
+            oauth: None,
         }
     }
     /// The connection identity this registration carries, if any.
@@ -321,6 +396,7 @@ struct Entry {
     automatic_retry: bool,
     startup_trigger: watch::Sender<bool>,
     shared_catalog: Option<Arc<CacheEntry>>,
+    oauth: Option<OAuthReuse>,
 }
 
 /// The source's per-step view is separate from connection identity and lifecycle ownership.
@@ -354,6 +430,7 @@ struct EntryState {
     generation: u64,
     status: Status,
     failure: Option<(&'static str, Arc<Error>)>,
+    failure_reason: Option<McpServerStartupFailureReason>,
     cleanup_failed: bool,
     tools_error: Option<Arc<Error>>,
     cached_catalog: Option<McpToolCatalog>,
@@ -412,7 +489,7 @@ impl CodingMcpRuntime {
         let entries = plan
             .servers
             .into_iter()
-            .map(|config| Entry::new(config, changes.clone(), &tool_catalog_cache))
+            .map(|config| Entry::new(config, changes.clone(), &tool_catalog_cache, false))
             .collect();
         Ok(Arc::new(Self {
             elicitation_owner,
@@ -480,7 +557,7 @@ impl CodingMcpRuntime {
         for config in plan.servers {
             // A registration enabled by configuration again gets a fresh entry; a runtime toggle
             // of a retained entry survives the refresh.
-            let existing = (config.enabled && config.identity.is_some())
+            let mut existing = (config.enabled && config.identity.is_some())
                 .then(|| {
                     previous.iter().find(|entry| {
                         entry.configured_enabled
@@ -490,6 +567,15 @@ impl CodingMcpRuntime {
                     })
                 })
                 .flatten();
+            let mut runtime_disabled = false;
+            if let Some(entry) = existing
+                && let Some(disabled) = entry.oauth_replacement_state()
+                && let (Some(current), Some(desired)) = (&entry.oauth, &config.oauth)
+                && !current.reusable_for(desired).await
+            {
+                runtime_disabled = disabled;
+                existing = None;
+            }
             if let Some(entry) = existing {
                 view_updates.push((
                     entry.clone(),
@@ -505,7 +591,12 @@ impl CodingMcpRuntime {
                 retained.insert(Arc::as_ptr(entry).addr());
                 next.push(entry.clone());
             } else {
-                let entry = Entry::new(config, self.changes.clone(), &self.tool_catalog_cache);
+                let entry = Entry::new(
+                    config,
+                    self.changes.clone(),
+                    &self.tool_catalog_cache,
+                    runtime_disabled,
+                );
                 added.push(entry.clone());
                 next.push(entry);
             }
@@ -815,10 +906,12 @@ impl Entry {
         config: McpServerConfig,
         changes: broadcast::Sender<McpServerStatus>,
         tool_catalog_cache: &ToolCatalogCache,
+        runtime_disabled: bool,
     ) -> Arc<Self> {
         let shared_catalog = config
             .shared_catalog_key
             .map(|key| tool_catalog_cache.entry(key));
+        let enabled = config.enabled && !runtime_disabled;
         let server: Arc<dyn McpServer> = config.server.clone();
         let options = config
             .options
@@ -839,17 +932,19 @@ impl Entry {
                 auth_status: config.auth_status,
             }),
             identity: config.identity,
+            oauth: config.oauth,
             configured_enabled: config.enabled,
             operation: tokio::sync::Mutex::new(()),
             state: Mutex::new(EntryState {
-                enabled: config.enabled,
+                enabled,
                 generation: 0,
-                status: if config.enabled {
+                status: if enabled {
                     Status::NotStarted
                 } else {
                     Status::Disabled
                 },
                 failure: None,
+                failure_reason: None,
                 cleanup_failed: false,
                 tools_error: None,
                 cached_catalog: config.cached_catalog,
@@ -966,7 +1061,7 @@ impl Entry {
             if auth_cancel.is_cancelled() {
                 return auth_entry.invalidated_inventory(auth_status.as_deref());
             }
-            status.with_auth_status(auth)
+            with_attempted_auth_status(status, auth)
         }
         .boxed()
     }
@@ -995,6 +1090,12 @@ impl Entry {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
+    /// A new registration can carry the runtime toggle after the old worker is cleaned up.
+    fn oauth_replacement_state(&self) -> Option<bool> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        (!state.cleanup_failed).then_some(!state.enabled)
+    }
+
     fn can_reuse(&self, desired: &McpServerConfig) -> bool {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         // Runtime disable survives config refresh. A failed cleanup must keep its manager
@@ -1012,6 +1113,21 @@ impl Entry {
                     .is_some_and(|listing| listing.refresh_after_notification)
         {
             return false;
+        }
+        // A contended read retains the last known credentials and startup outcome.
+        if desired
+            .oauth
+            .as_ref()
+            .is_some_and(|oauth| oauth.startup_credentials == Err(OAuthSnapshotError::Contended))
+            && self
+                .oauth
+                .as_ref()
+                .is_some_and(|oauth| matches!(oauth.startup_credentials, Ok(Some(_))))
+            && state.failure.as_ref().is_some_and(|(phase, error)| {
+                *phase == "connect" && startup::authentication_required(error)
+            })
+        {
+            return true;
         }
         if state.status == Status::Connected {
             return self
@@ -1046,16 +1162,36 @@ impl Entry {
                 Arc::new(Error::config("MCP transport disconnected")),
             ));
         }
-        let mut status = McpServerStatus::new(self.server.name(), state.status);
+        let authentication = match &state.failure {
+            Some(("connect", error)) if startup::authentication_required(error) => {
+                Some(state.failure_reason)
+            }
+            _ => None,
+        };
+        // The source reports a startup authentication failure as its own connection state.
+        let runtime_status = if state.status == Status::Failed && authentication.is_some() {
+            Status::AuthenticationRequired
+        } else {
+            state.status
+        };
+        let mut status = McpServerStatus::new(self.server.name(), runtime_status);
         if let Some((phase, error)) = &state.failure {
             status = status
                 .with_lifecycle_failure(*phase, error.code())
-                .with_startup_error(startup_error_display(
-                    self.server.name(),
-                    self.manager.connect_timeout(),
-                    phase,
-                    error,
-                ));
+                .with_startup_error(match authentication {
+                    Some(reason) => {
+                        startup::authentication_error_display(self.server.name(), reason)
+                    }
+                    None => startup_error_display(
+                        self.server.name(),
+                        self.manager.connect_timeout(),
+                        phase,
+                        error,
+                    ),
+                });
+            if let Some(Some(reason)) = authentication {
+                status = status.with_startup_failure_reason(reason);
+            }
         }
         if let Some(error) = &state.tools_error {
             status = status.with_tools(BTreeMap::new(), Some(error.to_string()));
@@ -1076,7 +1212,16 @@ impl Entry {
         let _ = self.changes.send(self.snapshot());
     }
     fn fail(&self, phase: &'static str, error: Arc<Error>) {
+        self.fail_with_reason(phase, error, None);
+    }
+    fn fail_with_reason(
+        &self,
+        phase: &'static str,
+        error: Arc<Error>,
+        reason: Option<McpServerStartupFailureReason>,
+    ) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.failure_reason = reason;
         let status = if !state.enabled {
             Status::Disabled
         } else if error.is_cancelled() {
@@ -1129,6 +1274,7 @@ impl Entry {
     fn clear_diagnostics(&self) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.failure = None;
+        state.failure_reason = None;
         state.tools_error = None;
     }
     fn ready(&self) -> bool {
@@ -1277,14 +1423,28 @@ impl Entry {
                 .first()
                 .map(|(_, error)| error.clone())
         }) {
-            self.fail("connect", error);
+            // As in the source, only an authentication failure reads the stored credentials,
+            // which tell a rejected login apart from one that never happened.
+            let reason = match self.binding_view().auth_status {
+                Some(probe) if startup::authentication_required(&error) => {
+                    oauth::startup_failure_reason(probe.stored_auth_state().await, true)
+                }
+                _ => None,
+            };
+            self.fail_with_reason("connect", error, reason);
         } else {
-            let catalog_ticket = fetch.and_then(|(cache, ticket)| {
-                self.server
-                    .current_client()
-                    .is_ok_and(|client| cache.observe_initialize(&client))
-                    .then_some(ticket)
-            });
+            let catalog_ticket = fetch
+                .filter(|_| {
+                    self.oauth
+                        .as_ref()
+                        .is_none_or(|oauth| !oauth.factory.uses_stored_credentials())
+                })
+                .and_then(|(cache, ticket)| {
+                    self.server
+                        .current_client()
+                        .is_ok_and(|client| cache.observe_initialize(&client))
+                        .then_some(ticket)
+                });
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             state.catalog_ticket = catalog_ticket;
             state.live_tool_catalog = Arc::default();
@@ -1452,6 +1612,19 @@ impl ToolResolver for CodingMcpRuntime {
         }
         Ok(tools)
     }
+}
+
+/// As in the source, the completed connection attempt overrides credential presence: stored
+/// OAuth credentials the server rejected no longer count as signed in.
+fn with_attempted_auth_status(status: McpServerStatus, auth: McpAuthStatus) -> McpServerStatus {
+    let auth = if auth == McpAuthStatus::OAuth
+        && status.runtime_status() == Some(Status::AuthenticationRequired)
+    {
+        McpAuthStatus::NotLoggedIn
+    } else {
+        auth
+    };
+    status.with_auth_status(auth)
 }
 
 async fn inventory_auth_status(

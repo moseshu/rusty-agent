@@ -80,15 +80,15 @@ impl McpControlSlot {
                         _ => None,
                     };
                     if let Some(startup) = startup {
-                        let error = if startup == "failed" {
-                            status.startup_error()
+                        let (error, failure_reason) = if startup == "failed" {
+                            (status.startup_error(), status.startup_failure_reason())
                         } else {
-                            None
+                            (None, None)
                         };
                         let params = serde_json::json!({
                             "threadId": null, "name": status.name(), "status": startup,
                             "error": error,
-                            "failureReason": null,
+                            "failureReason": failure_reason,
                         });
                         outgoing
                             .send_server_notification(ServerNotification::new(

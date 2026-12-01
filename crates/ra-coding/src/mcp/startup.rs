@@ -24,6 +24,29 @@ enum StartupIntent {
     Explicit { force: bool },
 }
 
+/// Whether a startup error is the source's authentication-required failure.
+pub(super) fn authentication_required(error: &Error) -> bool {
+    ra_mcp::client::http::McpHttpAuthFailure::find(error)
+        == Some(ra_mcp::client::http::McpHttpAuthFailure::AuthenticationRequired)
+}
+
+/// The source's display for a startup authentication failure.
+///
+/// The source suggests `codex mcp login` for local servers. This product has no CLI login, so
+/// every server points at the client's sign-in flow, as the source does for remote servers.
+pub(super) fn authentication_error_display(
+    server_name: &str,
+    reason: Option<ra_protocol::server::protocol::McpServerStartupFailureReason>,
+) -> String {
+    let auth_status = match reason {
+        Some(
+            ra_protocol::server::protocol::McpServerStartupFailureReason::ReauthenticationRequired,
+        ) => "requires OAuth reauthentication",
+        _ => "is not logged in",
+    };
+    format!("The {server_name} MCP server {auth_status}. Use your client's MCP OAuth sign-in flow.")
+}
+
 pub(super) fn startup_error_display(
     server_name: &str,
     timeout: Option<Duration>,

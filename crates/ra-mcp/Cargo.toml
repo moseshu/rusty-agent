@@ -16,6 +16,8 @@ default = ["stdio"]
 # Process spawning uses tokio directly; the transcoding pump wraps the SDK async-rw transport.
 stdio = ["dep:encoding_rs"]
 http = ["dep:ra-http", "dep:http", "dep:ra-tls", "dep:reqwest", "dep:rustls", "dep:sse-stream", "rmcp/transport-streamable-http-client"]
+# RMCP's authorizing HTTP client for hosts that manage OAuth credentials.
+oauth = ["http", "dep:oauth2", "rmcp/auth"]
 
 [dependencies]
 ra-http = { workspace = true, optional = true }
@@ -39,6 +41,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 futures = { workspace = true }
 tracing = { workspace = true }
+oauth2 = { workspace = true, optional = true }
 async-trait = { workspace = true }
 
 encoding_rs = { version = "0.8", optional = true }

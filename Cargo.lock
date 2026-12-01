@@ -5526,6 +5526,7 @@ dependencies = [
  "encoding_rs",
  "futures",
  "http",
+ "oauth2",
  "ra-config",
  "ra-core",
  "ra-http",

@@ -21,7 +21,7 @@ ra-http = { path = "../../crates/ra-http" }
 tempfile = "3"
 toml = "0.9.5"
 ra-protocol = { path = "../../crates/ra-protocol", features = ["test-api"] }
-ra-mcp = { path = "../../crates/ra-mcp", features = ["http", "test-api"] }
+ra-mcp = { path = "../../crates/ra-mcp", features = ["oauth", "test-api"] }
 ra-core = { path = "../../crates/ra-core" }
 ra-runtime = { path = "../../crates/ra-runtime" }
 ra-tools = { path = "../../crates/ra-tools" }
@@ -38,6 +38,8 @@ rstest = "0.23"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring", "aws_lc_rs"] }
+# OAuth token responses for the HTTP OAuth contract; RMCP's `auth` comes with ra-mcp's `oauth`.
+oauth2 = { version = "5", default-features = false }
 
 [target.'cfg(unix)'.dev-dependencies]
 rustix = { version = "1", features = ["process"] }

@@ -1,8 +1,6 @@
 // Adapted from openai/codex (Apache-2.0) @ e58bf8f5233b51e7cd1679d947e3028c1ed91b06, modified.
 //! Connection-owned helper headers and shared refreshes.
 
-mod challenge;
-
 use futures::{
     FutureExt,
     future::{BoxFuture, Shared},
@@ -176,7 +174,7 @@ impl HeadersHelper {
         let status = response.status();
         if !matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
             || status == StatusCode::FORBIDDEN
-                && challenge::has_insufficient_scope(response.headers())
+                && super::challenge::has_insufficient_scope(response.headers())
         {
             return None;
         }

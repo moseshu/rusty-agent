@@ -55,6 +55,8 @@ keyring = { version = "3.6", default-features = false }
 oauth2 = { version = "5", default-features = false }
 rmcp = { version = "=3.9.0", default-features = false, features = ["auth"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+# A scripted executor for MCP OAuth through executor HTTP routing.
+tokio-tungstenite = "0.29"
 pretty_assertions = "1"
 
 ra-sandbox = { path = "../../crates/ra-sandbox" }

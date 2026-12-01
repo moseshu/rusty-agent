@@ -36,8 +36,8 @@ The product reports the helper's exit status, startup error kind, or ten-second 
 callback errors, script output and command text are excluded from the diagnostic. Custom
 direct reqwest factories cannot enforce the helper's redirect rule and are incompatible with
 this option. Routed product connections use the existing no-redirect HTTP pool. The Python-style
-`with_auth` option stays available, with its explicit Authorization taking precedence. OAuth
-discovery and token storage remain separate work.
+`with_auth` option stays available, with its explicit Authorization taking precedence. Stored
+OAuth credentials connect as described under the MCP OAuth sections.
 
 All coding-product MCP registrations use `startup_timeout_sec` for initialize and separately for
 the first complete tools/list, with a 30-second default. The startup catalog is fetched at first
@@ -2585,8 +2585,7 @@ MCP OAuth credentials are read with Codex's store policy (`mcp_oauth_credentials
 secrets file). Codex resolves the credential directory from the process-wide `CODEX_HOME`; here
 it is the configured product home, so `.credentials.json`, `mcp-oauth-locks/` and
 `secrets/mcp_oauth.age` live beside the rest of that home's state. Direct keyring entries use the
-service name `Rusty Agent MCP Credentials`. Interactive login and token refresh are not part of
-this change.
+service name `Rusty Agent MCP Credentials`. Interactive login is not part of this change.
 
 `PluginRuntimeConfig` gains the public field `mcp_oauth_credentials_store_mode`; code that builds
 it with a struct literal must set it, normally from `Config::plugin_runtime_config()`.
@@ -2594,3 +2593,54 @@ it with a struct literal must set it, normally from `Config::plugin_runtime_conf
 `ra_executor` gains the `HttpClient` capability trait, a local `RouteAwareHttpClient` and
 `Environment::get_http_client()`, as in Codex's exec-server; `HttpResponseBodyStream` can now
 also carry a local response body.
+
+### MCP servers connect with stored OAuth credentials
+
+A product HTTP MCP server with `auth = "oauth"` (the default) and no `bearer_token_env_var` or
+effective `Authorization` header now connects with its stored OAuth credentials, as in Codex. The
+first connection that finds credentials pins its store for later reconnects. Each connection
+resolves the issuer's metadata through the server's own route (local route pool or owning
+executor) and rejects refresh credentials bound to a different or missing issuer. When the server
+publishes no OAuth metadata, the stored access token is sent as a static bearer. The token goes on
+every POST, GET and DELETE, including the cleanup of a failed initialization. Before each request,
+a token within 30 seconds of expiry is refreshed under the per-credential lock, and the result is
+persisted to the pinned store before use. A challenge to a sent token triggers one refresh and one
+retry. The Legacy owner runs the challenge refresh under the same per-credential lock as
+proactive refresh and saves the result before the retry. With the
+`mcp_oauth_refresh_coordination` feature, RMCP refreshes through the pinned store instead.
+Both challenge refresh paths finish writing back in an owned task if the MCP request is cancelled.
+For local servers, OAuth discovery and token requests at the resource origin use the active
+headers helper and share its header cache with MCP requests.
+Executor servers use the credential named for their environment (`executor:…`), never a local
+server's credential.
+
+A startup that fails because the server requires authentication now reports the connection status
+`authenticationRequired` instead of `failed`. When the stored credentials were rejected, the
+startup notification carries `failureReason: "reauthenticationRequired"` and the error reads
+`The <name> MCP server requires OAuth reauthentication. Use your client's MCP OAuth sign-in flow.`
+Without stored credentials the error reads `… is not logged in. …`. Codex suggests
+`codex mcp login` for local servers; this product has no CLI login. A refresh failure while the
+access token is still valid remains an ordinary, retryable `failed` startup. After a rejected
+login, `mcpServerStatus/list` reports `notLoggedIn` instead of `oAuth`. Connections managing stored
+OAuth credentials stay out of the shared startup tool catalog. A contended store read preserves the
+previous connection's OAuth state during reload and cannot authorize catalog sharing. A reload
+keeps a connection whose own refresh changed the store, and reconnects after a new login replaces
+the credentials. Runtime-disabled servers stay disabled across reloads. The
+store policy, refresh mode, and configured OAuth client ID and secret are part of the connection
+identity; callback settings are not.
+
+The HTTP transport also returns structured challenges for every client: a 401 with
+`WWW-Authenticate` and a 403 Bearer `insufficient_scope` challenge are classified through
+`ra_mcp::client::http::McpHttpAuthFailure` in the error's source chain. A 401 without a challenge
+remains an ordinary status failure. Unlike Codex, the SDK error keeps only the challenge schemes
+and the required scope, because RMCP logs fatal transport errors with their full Debug output.
+A non-2xx JSON-RPC error body remains a protocol answer unless an OAuth token was sent.
+
+The framework adds `McpHttpParams::with_oauth` (feature `oauth`). It corresponds to passing the
+MCP SDK's OAuth `httpx.Auth` provider in Python. The callback runs at each connection and returns
+an `McpHttpOAuthConnection` that wraps an RMCP `AuthorizationManager`, or a static access token.
+The callback receives a same-origin exchange when a headers helper is configured. Optional
+`McpHttpOAuthHooks` prepare credentials before protocol requests and can own challenge refreshes.
+The transport waits for a successful credential write before sending a refreshed token. Explicit
+credentials take precedence and skip the callback. The native client runs preparation inside each
+request's deadline. The refresh and its write-back finish in an owned task.

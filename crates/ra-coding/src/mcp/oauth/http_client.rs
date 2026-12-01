@@ -17,6 +17,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use futures::StreamExt;
 use http::HeaderMap;
 use http::HeaderName;
 use http::HeaderValue;
@@ -35,6 +36,7 @@ use ra_executor::HttpClient;
 use ra_executor::protocol::HttpHeader;
 use ra_executor::protocol::HttpRedirectPolicy;
 use ra_executor::protocol::HttpRequestParams;
+use ra_mcp::client::http::{McpHttpOAuthExchange, reqwest};
 use rmcp::transport::auth::AuthorizationMetadata;
 use rmcp::transport::auth::OAuthHttpClient;
 use rmcp::transport::auth::OAuthHttpClientError;
@@ -151,6 +153,7 @@ fn oauth_http_client_error(
 
 #[derive(Clone)]
 pub(crate) struct OAuthHttpClientAdapter {
+    helper_exchange: Option<McpHttpOAuthExchange>,
     http_client: Arc<dyn HttpClient>,
     default_headers: HeaderMap,
     resource_origin: Origin,
@@ -273,6 +276,7 @@ impl OAuthHttpClientAdapter {
         redirect_mode: StreamableHttpRedirectMode,
     ) -> Result<Self, url::ParseError> {
         Ok(Self {
+            helper_exchange: None,
             http_client,
             default_headers,
             resource_origin: Url::parse(resource_url)?.origin(),
@@ -291,6 +295,7 @@ impl OAuthHttpClientAdapter {
         redirect_mode: StreamableHttpRedirectMode,
     ) -> Result<Self, url::ParseError> {
         Ok(Self {
+            helper_exchange: None,
             http_client,
             default_headers,
             resource_origin: Url::parse(resource_url)?.origin(),
@@ -298,6 +303,46 @@ impl OAuthHttpClientAdapter {
             has_configured_headers,
             redirect_mode,
         })
+    }
+
+    pub(super) fn with_helper_exchange(mut self, exchange: Option<McpHttpOAuthExchange>) -> Self {
+        self.helper_exchange = exchange;
+        self
+    }
+
+    async fn send_with_helper(
+        exchange: &McpHttpOAuthExchange,
+        method: Method,
+        url: Url,
+        headers: HeaderMap,
+        body: Vec<u8>,
+        timeout: Option<Duration>,
+    ) -> Result<(u16, Vec<HttpHeader>, Vec<u8>), OAuthHttpClientError> {
+        let mut request = reqwest::Request::new(method, url);
+        *request.headers_mut() = headers;
+        *request.timeout_mut() = timeout;
+        if !body.is_empty() {
+            *request.body_mut() = Some(body.into());
+        }
+        let response = exchange(request).await.map_err(oauth_http_client_error)?;
+        let status = response.status().as_u16();
+        let headers = response
+            .headers()
+            .iter()
+            .filter_map(|(name, value)| {
+                Some(HttpHeader {
+                    name: name.to_string(),
+                    value: value.to_str().ok()?.to_owned(),
+                    value_env_var: None,
+                })
+            })
+            .collect();
+        let mut stream = response.bytes_stream();
+        let mut body = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            append_oauth_body(&mut body, &chunk.map_err(oauth_http_client_error)?)?;
+        }
+        Ok((status, headers, body))
     }
 
     pub(crate) async fn execute_request(
@@ -346,6 +391,25 @@ impl OAuthHttpClientAdapter {
         let follow_same_origin_redirects =
             has_resource_only_headers && redirect_policy == HttpRedirectPolicy::Follow;
 
+        let timeout = match self.timeout {
+            OAuthDiscoveryTimeout::Requested => timeout,
+            OAuthDiscoveryTimeout::Capped(max_timeout) => {
+                Some(timeout.map_or(max_timeout, |timeout| timeout.min(max_timeout)))
+            }
+        };
+        if let Some(exchange) = self.helper_exchange.as_ref().filter(|_| is_resource_origin) {
+            // A helper request stops at redirects, so a later hop cannot replay helper headers.
+            let (status, headers, body) = Self::send_with_helper(
+                exchange,
+                parts.method,
+                request_url.clone(),
+                headers,
+                body,
+                timeout,
+            )
+            .await?;
+            return validate_oauth_response(status, headers, body, &request_url);
+        }
         let headers = headers
             .iter()
             .map(|(name, value)| {
@@ -356,12 +420,6 @@ impl OAuthHttpClientAdapter {
                 })
             })
             .collect::<Result<Vec<_>, OAuthHttpClientError>>()?;
-        let timeout = match self.timeout {
-            OAuthDiscoveryTimeout::Requested => timeout,
-            OAuthDiscoveryTimeout::Capped(max_timeout) => {
-                Some(timeout.map_or(max_timeout, |timeout| timeout.min(max_timeout)))
-            }
-        };
         let timeout_ms = timeout.map(|timeout| {
             u64::try_from(timeout.as_millis())
                 .unwrap_or(u64::MAX)
@@ -393,14 +451,7 @@ impl OAuthHttpClientAdapter {
                 .map_err(oauth_http_client_error)?;
             let mut body = Vec::new();
             while let Some(chunk) = body_stream.recv().await.map_err(oauth_http_client_error)? {
-                if chunk.len() > MAX_OAUTH_HTTP_RESPONSE_BODY_BYTES - body.len() {
-                    return Err(oauth_http_client_error(
-                        OAuthHttpClientAdapterError::ResponseBodyTooLarge {
-                            maximum_bytes: MAX_OAUTH_HTTP_RESPONSE_BODY_BYTES,
-                        },
-                    ));
-                }
-                body.extend_from_slice(&chunk);
+                append_oauth_body(&mut body, &chunk)?;
             }
             let Ok(status) = StatusCode::from_u16(response.status) else {
                 break (response, body);
@@ -467,24 +518,45 @@ impl OAuthHttpClientAdapter {
             request_url = next_url;
             redirects += 1;
         };
-        if response.status == StatusCode::OK.as_u16()
-            && let Ok(metadata) = serde_json::from_slice::<AuthorizationMetadata>(&body)
-            && let Some(issuer) = metadata.issuer.as_deref()
-            && Url::parse(issuer)
-                .map_err(oauth_http_client_error)?
-                .origin()
-                != request_url.origin()
-        {
-            return Err(oauth_http_client_error(
-                OAuthHttpClientAdapterError::AuthorizationMetadataIssuerOriginMismatch,
-            ));
-        }
-        let mut builder = oauth2::http::Response::builder().status(response.status);
-        for header in response.headers {
-            builder = builder.header(header.name, header.value);
-        }
-        builder.body(body).map_err(oauth_http_client_error)
+        validate_oauth_response(response.status, response.headers, body, &request_url)
     }
+}
+
+fn append_oauth_body(body: &mut Vec<u8>, chunk: &[u8]) -> Result<(), OAuthHttpClientError> {
+    if chunk.len() > MAX_OAUTH_HTTP_RESPONSE_BODY_BYTES - body.len() {
+        return Err(oauth_http_client_error(
+            OAuthHttpClientAdapterError::ResponseBodyTooLarge {
+                maximum_bytes: MAX_OAUTH_HTTP_RESPONSE_BODY_BYTES,
+            },
+        ));
+    }
+    body.extend_from_slice(chunk);
+    Ok(())
+}
+
+fn validate_oauth_response(
+    status: u16,
+    headers: Vec<HttpHeader>,
+    body: Vec<u8>,
+    url: &Url,
+) -> Result<HttpResponse, OAuthHttpClientError> {
+    if status == StatusCode::OK.as_u16()
+        && let Ok(metadata) = serde_json::from_slice::<AuthorizationMetadata>(&body)
+        && let Some(issuer) = metadata.issuer.as_deref()
+        && Url::parse(issuer)
+            .map_err(oauth_http_client_error)?
+            .origin()
+            != url.origin()
+    {
+        return Err(oauth_http_client_error(
+            OAuthHttpClientAdapterError::AuthorizationMetadataIssuerOriginMismatch,
+        ));
+    }
+    let mut builder = oauth2::http::Response::builder().status(status);
+    for header in headers {
+        builder = builder.header(header.name, header.value);
+    }
+    builder.body(body).map_err(oauth_http_client_error)
 }
 
 fn oauth_redirect_policy(

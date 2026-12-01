@@ -9,8 +9,14 @@ use rmcp::transport::{
 };
 use std::{collections::BTreeMap, ffi::OsString, sync::Arc, time::Duration};
 
+mod challenge;
 mod headers_helper;
+#[cfg(feature = "oauth")]
+mod oauth;
 mod transport;
+
+#[cfg(feature = "oauth")]
+pub use oauth::{McpHttpOAuthConnection, McpHttpOAuthExchange, McpHttpOAuthHooks};
 
 /// The reqwest version used by authentication hooks and client factories. Use this re-export
 /// so hook types always match the adapter's HTTP stack.
@@ -73,16 +79,83 @@ impl std::fmt::Display for HttpExchangeDiagnostic {
 
 impl std::error::Error for HttpExchangeDiagnostic {}
 
+/// Authentication failures a host can read from an MCP error's source chain.
+///
+/// Codex classifies a startup failure from the transport's structured challenge or RMCP's
+/// authorization error. These categories keep that distinction without carrying the challenge,
+/// URLs or provider text, which may contain credentials.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum McpHttpAuthFailure {
+    /// The server or the stored credentials require a new authorization.
+    AuthenticationRequired,
+    /// The server requires a scope the current authorization does not have.
+    InsufficientScope,
+    /// Authorization could not be prepared, for example because a refresh or credential store
+    /// failed; retrying may succeed without a new authorization.
+    AuthorizationFailed,
+}
+
+impl McpHttpAuthFailure {
+    /// Finds the classification in an error's source chain.
+    #[must_use]
+    pub fn find(error: &(dyn std::error::Error + 'static)) -> Option<Self> {
+        let mut source = Some(error);
+        while let Some(error) = source {
+            if let Some(failure) = error.downcast_ref::<Self>() {
+                return Some(*failure);
+            }
+            source = error.source();
+        }
+        None
+    }
+}
+
+impl std::fmt::Display for McpHttpAuthFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::AuthenticationRequired => "MCP HTTP authentication required",
+            Self::InsufficientScope => "MCP HTTP authorization has insufficient scope",
+            Self::AuthorizationFailed => "MCP HTTP authorization failed",
+        })
+    }
+}
+
+impl std::error::Error for McpHttpAuthFailure {}
+
+fn auth_failure(failure: McpHttpAuthFailure) -> ra_core::error::Error {
+    ra_core::error::Error::tool(ToolErrorKind::ExecutionFailed, "mcp", failure.to_string())
+        .with_source(failure)
+}
+
 pub(super) fn transport_diagnostic(
     error: &rmcp::transport::DynamicTransportError,
 ) -> Option<ra_core::error::Error> {
     use rmcp::transport::streamable_http_client::StreamableHttpError;
 
-    let StreamableHttpError::Client(error) = error
+    let error = match error
         .error
         .downcast_ref::<StreamableHttpError<std::io::Error>>()?
-    else {
-        return None;
+    {
+        StreamableHttpError::Client(error) => error,
+        StreamableHttpError::AuthRequired(_) => {
+            return Some(auth_failure(McpHttpAuthFailure::AuthenticationRequired));
+        }
+        StreamableHttpError::InsufficientScope(_) => {
+            return Some(auth_failure(McpHttpAuthFailure::InsufficientScope));
+        }
+        #[cfg(feature = "oauth")]
+        StreamableHttpError::Auth(error) => {
+            // Only the category survives: RMCP's text can carry provider responses and URLs.
+            return Some(auth_failure(match error {
+                rmcp::transport::auth::AuthError::AuthorizationRequired
+                | rmcp::transport::auth::AuthError::TokenExpired => {
+                    McpHttpAuthFailure::AuthenticationRequired
+                }
+                _ => McpHttpAuthFailure::AuthorizationFailed,
+            }));
+        }
+        _ => return None,
     };
     if error.kind() == std::io::ErrorKind::TimedOut {
         return Some(safe_error(
@@ -146,6 +219,8 @@ pub struct McpHttpParams {
     route_factory: Option<ra_http::HttpClientFactory>,
     headers_helper: Option<headers_helper::RunHelper>,
     exchange: Option<HttpExchange>,
+    #[cfg(feature = "oauth")]
+    oauth: Option<oauth::OAuthConnect>,
 }
 impl McpHttpParams {
     /// Selects an MCP endpoint. HTTP connect and stream read timeouts default to 5 and 300 seconds.
@@ -164,6 +239,8 @@ impl McpHttpParams {
             route_factory: None,
             headers_helper: None,
             exchange: None,
+            #[cfg(feature = "oauth")]
+            oauth: None,
         }
     }
     /// Explicitly routes product requests through the owner's destination and proxy policy.
@@ -267,6 +344,36 @@ impl McpHttpParams {
         self.client_factory = Some(Arc::new(factory));
         self
     }
+
+    /// Prepares OAuth authorization at each connection, corresponding to passing the MCP SDK's
+    /// OAuth `httpx.Auth` provider in Python. The callback returns `None` to connect without it.
+    ///
+    /// Explicit credentials take precedence, as in Codex: with a bearer token variable, an auth
+    /// hook or a static `Authorization` header, the callback is not invoked. A headers helper
+    /// still applies its headers after the token. Requests through a custom exchange carry the
+    /// token in their headers. Callback errors fail the connection. When a headers helper is
+    /// configured, the callback receives an exchange for same-origin OAuth discovery and token
+    /// requests, sharing the helper's cache with the MCP session.
+    #[cfg(feature = "oauth")]
+    #[must_use]
+    pub fn with_oauth<F, Fut>(mut self, connect: F) -> Self
+    where
+        F: Fn(Option<McpHttpOAuthExchange>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Option<McpHttpOAuthConnection>>> + Send + 'static,
+    {
+        self.oauth = Some(Arc::new(move |exchange| Box::pin(connect(exchange))));
+        self
+    }
+
+    #[cfg(feature = "oauth")]
+    fn has_explicit_authorization(&self) -> bool {
+        self.bearer_token_env_var.is_some()
+            || self.auth.is_some()
+            || self
+                .headers
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case("authorization"))
+    }
 }
 
 impl McpClient {
@@ -287,12 +394,53 @@ impl McpClient {
         let mut guard = transport::ConnectGuard::new(backend.clone());
         // Python's initialized-session path does not transparently reinitialize or replay a
         // tools/call after a 404. Codex recovery is a separately selected product mechanism.
-        let transport = StreamableHttpClientTransport::with_client(
-            backend,
-            StreamableHttpClientTransportConfig::with_uri(params.url)
-                .reinit_on_expired_session(false),
-        );
-        let mut client = match Self::connect(name, transport, options).await {
+        let config = StreamableHttpClientTransportConfig::with_uri(params.url.clone())
+            .reinit_on_expired_session(false);
+        #[cfg(feature = "oauth")]
+        let authorization = match &params.oauth {
+            Some(connect) if !params.has_explicit_authorization() => {
+                connect(backend.oauth_exchange()).await?
+            }
+            _ => None,
+        };
+        #[cfg(feature = "oauth")]
+        let connected = match authorization.map(oauth::McpHttpOAuthConnection::into_authorization) {
+            Some(oauth::Authorization::Manager(manager, hooks)) => {
+                let client = oauth::OAuthHttpClient::new(backend, manager, hooks);
+                guard.set_authorization(oauth::CleanupAuthorization::Manager(client.clone()));
+                Self::connect(
+                    name,
+                    StreamableHttpClientTransport::with_client(client, config),
+                    options,
+                )
+                .await
+            }
+            Some(oauth::Authorization::AccessToken(token)) => {
+                guard.set_authorization(oauth::CleanupAuthorization::AccessToken(token.clone()));
+                Self::connect(
+                    name,
+                    StreamableHttpClientTransport::with_client(backend, config.auth_header(token)),
+                    options,
+                )
+                .await
+            }
+            None => {
+                Self::connect(
+                    name,
+                    StreamableHttpClientTransport::with_client(backend, config),
+                    options,
+                )
+                .await
+            }
+        };
+        #[cfg(not(feature = "oauth"))]
+        let connected = Self::connect(
+            name,
+            StreamableHttpClientTransport::with_client(backend, config),
+            options,
+        )
+        .await;
+        let mut client = match connected {
             Ok(client) => client,
             Err(error) => {
                 // Python's transport logs a failed DELETE, so the connection error is returned.
@@ -456,4 +604,20 @@ pub fn transport_for_test(
     impl rmcp::transport::streamable_http_client::StreamableHttpClient<Error = std::io::Error> + use<>,
 > {
     transport::HttpClient::new(params)
+}
+
+/// Parses `WWW-Authenticate` values as a response's headers, returning whether an
+/// insufficient-scope challenge was found and its required scope.
+#[cfg(feature = "test-api")]
+#[doc(hidden)]
+#[must_use]
+pub fn insufficient_scope_for_test(values: &[&str]) -> Option<Option<String>> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    for value in values {
+        headers.append(
+            reqwest::header::WWW_AUTHENTICATE,
+            reqwest::header::HeaderValue::from_str(value).ok()?,
+        );
+    }
+    challenge::insufficient_scope_challenge(&headers).map(|challenge| challenge.required_scope)
 }

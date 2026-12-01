@@ -8,9 +8,9 @@
 //! environment, plugin root, the stdio fallback cwd and the values of referenced environment
 //! variables. It is stored as a digest so secret values never live in the registry.
 //!
-//! Stored OAuth credentials, enterprise-managed authorization and executor-owned servers
-//! need runtime pieces that are not part of this product registry yet;
-//! such servers are reported as unavailable rather than started without them.
+//! When the registry carries an OAuth policy, a server without explicit credentials connects with
+//! its stored OAuth credentials, and the identity then follows the source's OAuth fields.
+//! Enterprise-managed authorization needs an account owner and is reported as unavailable.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
@@ -32,7 +32,15 @@ use ra_mcp::{
 };
 use sha2::{Digest, Sha256};
 
-use super::{McpServerConfig, live_tool_catalog::CatalogListing, tool_catalog_cache::CacheKey};
+use super::{
+    McpServerConfig,
+    live_tool_catalog::CatalogListing,
+    oauth::{
+        OAuthConnectionFactory, OAuthConnectionPolicy, StoredOAuthCredentialSnapshot,
+        StoredOAuthTokens, StreamableHttpRedirectMode, build_default_headers,
+    },
+    tool_catalog_cache::CacheKey,
+};
 
 mod executor_http;
 mod headers_helper_process;
@@ -74,7 +82,14 @@ pub fn product_mcp_servers(
     local_process_cwd: &Path,
     http_client_factory: &ra_http::HttpClientFactory,
 ) -> ProductMcpServers {
-    product_mcp_servers_with_owner(catalog, local_process_cwd, http_client_factory, None, None)
+    product_mcp_servers_with_owner(
+        catalog,
+        local_process_cwd,
+        http_client_factory,
+        None,
+        None,
+        None,
+    )
 }
 
 pub(crate) fn product_mcp_servers_with_owner(
@@ -83,6 +98,7 @@ pub(crate) fn product_mcp_servers_with_owner(
     http_client_factory: &ra_http::HttpClientFactory,
     owner: Option<&Arc<super::ElicitationOwner>>,
     remote_mcp: Option<&ra_executor::EnvironmentManager>,
+    oauth: Option<&OAuthConnectionPolicy>,
 ) -> ProductMcpServers {
     let mut servers = Vec::new();
     let mut unavailable = Vec::new();
@@ -94,6 +110,7 @@ pub(crate) fn product_mcp_servers_with_owner(
             http_client_factory,
             owner,
             remote_mcp,
+            oauth,
         ) {
             Ok(config) => servers.push(config),
             Err(error) => unavailable.push((name.to_owned(), error.to_string())),
@@ -112,6 +129,7 @@ fn product_mcp_server(
     http_client_factory: &ra_http::HttpClientFactory,
     owner: Option<&Arc<super::ElicitationOwner>>,
     remote_mcp: Option<&ra_executor::EnvironmentManager>,
+    oauth: Option<&OAuthConnectionPolicy>,
 ) -> Result<McpServerConfig> {
     let config = server.config();
     let environment = if config.is_local_environment() {
@@ -155,7 +173,10 @@ fn product_mcp_server(
         Some(owner) => options.with_elicitation(owner.sender(name)),
         None => options,
     };
-    let runtime_server = product_runtime_server(
+    let oauth = oauth.and_then(|policy| {
+        stored_oauth_url(server).map(|url| ProductOAuth::new(name, server, url, policy))
+    });
+    let (runtime_server, oauth_factory) = product_runtime_server(
         name,
         server,
         environment,
@@ -163,6 +184,7 @@ fn product_mcp_server(
         http_client_factory,
         options,
         startup_timeout,
+        oauth.as_ref(),
     )?;
     let lifecycle =
         McpServerManagerOptions::default().with_connect_timeout(Some(startup_timeout))?;
@@ -171,18 +193,40 @@ fn product_mcp_server(
         .with_filter(filter)
         .with_lifecycle_options(lifecycle)
         .with_binding_options(binding_options)
-        .with_connection_identity(connection_identity(server, local_process_cwd));
+        .with_connection_identity(connection_identity(
+            server,
+            local_process_cwd,
+            oauth.as_ref(),
+        ));
     registration.startup_readiness = config.startup_readiness;
     registration.catalog_listing = Some(CatalogListing {
         timeout: startup_timeout,
         refresh_after_notification: false,
     });
-    registration.shared_catalog_key =
-        tool_catalog_key(name, config, registration.connection_identity());
+    registration.shared_catalog_key = tool_catalog_key(
+        name,
+        config,
+        registration.connection_identity(),
+        oauth.as_ref(),
+    );
+    registration.oauth = oauth_factory.map(|factory| super::OAuthReuse {
+        factory,
+        startup_credentials: oauth.map_or(Ok(None), |oauth| oauth.credentials),
+    });
     registration.product_policy = Some(Arc::new(super::approval::ProductMcpPolicy::new(server)));
     Ok(registration)
 }
 
+/// A runtime server and, when stored OAuth authorizes it, its connection factory.
+type RuntimeServer = (
+    Arc<dyn super::McpRuntimeServer>,
+    Option<Arc<OAuthConnectionFactory>>,
+);
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Each input selects part of the source's per-server transport recipe."
+)]
 fn product_runtime_server(
     name: &str,
     server: &ResolvedMcpServer,
@@ -191,8 +235,10 @@ fn product_runtime_server(
     http_client_factory: &ra_http::HttpClientFactory,
     options: McpClientOptions,
     startup_timeout: Duration,
-) -> Result<Arc<dyn super::McpRuntimeServer>> {
-    Ok(match &server.config().transport {
+    oauth: Option<&ProductOAuth>,
+) -> Result<RuntimeServer> {
+    let mut oauth_factory = None;
+    let server_runtime: Arc<dyn super::McpRuntimeServer> = match &server.config().transport {
         McpServerTransportConfig::Stdio {
             command,
             args,
@@ -231,37 +277,171 @@ fn product_runtime_server(
             env_http_headers,
             http_headers_helper,
         } => {
-            let params = if let Some(environment) = environment {
-                if http_headers_helper.is_some() {
-                    return Err(Error::config(
-                        "HTTP headers helpers require a local MCP environment",
-                    ));
-                }
-                executor_http::params(
+            let (mut params, oauth_http_client): (_, Arc<dyn ra_executor::HttpClient>) =
+                if let Some(environment) = environment {
+                    if http_headers_helper.is_some() {
+                        return Err(Error::config(
+                            "HTTP headers helpers require a local MCP environment",
+                        ));
+                    }
+                    // OAuth discovery and refresh use the executor's route, as the server does.
+                    let http_client = environment.get_http_client();
+                    (
+                        executor_http::params(
+                            url,
+                            http_headers_with_env(http_headers.as_ref(), env_http_headers.as_ref()),
+                            environment,
+                            bearer_token_env_var.clone(),
+                            server.credential_policy(),
+                        ),
+                        http_client,
+                    )
+                } else {
+                    (
+                        product_http_params(
+                            url,
+                            bearer_token_env_var.as_deref(),
+                            http_headers.as_ref(),
+                            env_http_headers.as_ref(),
+                            http_headers_helper.as_deref(),
+                            local_process_cwd,
+                            http_client_factory,
+                        ),
+                        Arc::new(ra_executor::RouteAwareHttpClient::new(
+                            http_client_factory.clone(),
+                        )),
+                    )
+                };
+            if let Some(oauth) = oauth {
+                let factory = oauth_factory_for(
+                    server,
+                    oauth,
                     url,
-                    http_headers_with_env(http_headers.as_ref(), env_http_headers.as_ref()),
-                    environment,
-                    bearer_token_env_var.clone(),
-                    server.credential_policy(),
-                )
-            } else {
-                product_http_params(
-                    url,
-                    bearer_token_env_var.as_deref(),
                     http_headers.as_ref(),
                     env_http_headers.as_ref(),
-                    http_headers_helper.as_deref(),
-                    local_process_cwd,
-                    http_client_factory,
-                )
-            };
+                    oauth_http_client,
+                )?;
+                let connect = Arc::clone(&factory);
+                params = params.with_oauth(move |exchange| Arc::clone(&connect).connect(exchange));
+                oauth_factory = Some(factory);
+            }
             Arc::new(
                 McpServerStreamableHttp::new(params.with_timeout(startup_timeout))
                     .with_name(name)
                     .with_options(options),
             )
         }
-    })
+    };
+    Ok((server_runtime, oauth_factory))
+}
+
+/// Builds the stored-credential connection factory for one HTTP server.
+fn oauth_factory_for(
+    server: &ResolvedMcpServer,
+    oauth: &ProductOAuth,
+    url: &str,
+    http_headers: Option<&HashMap<String, String>>,
+    env_http_headers: Option<&HashMap<String, String>>,
+    http_client: Arc<dyn ra_executor::HttpClient>,
+) -> Result<Arc<OAuthConnectionFactory>> {
+    let has_configured_headers = http_headers.is_some_and(|headers| !headers.is_empty())
+        || env_http_headers.is_some_and(|headers| !headers.is_empty());
+    let default_headers = build_default_headers(http_headers.cloned(), env_http_headers.cloned())
+        .map_err(|_| Error::config("invalid MCP HTTP headers"))?;
+    Ok(Arc::new(OAuthConnectionFactory::new(
+        &oauth.policy,
+        oauth.credential_name.clone(),
+        url.to_owned(),
+        default_headers,
+        has_configured_headers,
+        http_client,
+        if server.source().is_agent_plugin() {
+            StreamableHttpRedirectMode::AgentPluginV1
+        } else {
+            StreamableHttpRedirectMode::Legacy
+        },
+        server.config().oauth.clone(),
+    )))
+}
+
+/// One server's OAuth inputs when stored credentials authorize its connection.
+struct ProductOAuth {
+    policy: OAuthConnectionPolicy,
+    credential_name: String,
+    /// The credentials read when the registration was built, as the source's identity holds.
+    credentials: std::result::Result<Option<StoredOAuthTokens>, super::OAuthSnapshotError>,
+}
+
+impl ProductOAuth {
+    fn new(
+        name: &str,
+        server: &ResolvedMcpServer,
+        url: &str,
+        policy: &OAuthConnectionPolicy,
+    ) -> Self {
+        let credential_name = server.config().oauth_credential_name(name).into_owned();
+        let credentials = StoredOAuthCredentialSnapshot::try_read_for_runtime(
+            &policy.home,
+            &credential_name,
+            url,
+            policy.store_mode,
+            policy.keyring_backend_kind,
+        )
+        .map(|snapshot| snapshot.map(|snapshot| snapshot.credentials().clone()))
+        .map_err(|error| {
+            if super::oauth::oauth_store_is_contended(&error) {
+                super::OAuthSnapshotError::Contended
+            } else {
+                tracing::warn!(server = name, "failed to read stored MCP OAuth credentials");
+                super::OAuthSnapshotError::Unreadable
+            }
+        });
+        Self {
+            policy: policy.clone(),
+            credential_name,
+            credentials,
+        }
+    }
+}
+
+/// The URL whose stored OAuth credentials authorize the server, following the source's rule:
+/// only an OAuth server without a bearer variable or an effective `Authorization` header.
+fn stored_oauth_url(server: &ResolvedMcpServer) -> Option<&str> {
+    let config = server.config();
+    if !matches!(config.auth, McpServerAuth::OAuth) {
+        return None;
+    }
+    let valid_http_header_value = |value: &str| {
+        value
+            .bytes()
+            .all(|byte| byte == b'\t' || (byte >= b' ' && byte != 0x7f))
+    };
+    match &config.transport {
+        McpServerTransportConfig::StreamableHttp {
+            url,
+            bearer_token_env_var: None,
+            http_headers,
+            env_http_headers,
+            http_headers_helper: _,
+        } if !http_headers.as_ref().is_some_and(|headers| {
+            headers.iter().any(|(name, value)| {
+                name.eq_ignore_ascii_case("authorization") && valid_http_header_value(value)
+            })
+        }) && !env_http_headers.as_ref().is_some_and(|headers| {
+            server.credential_policy() == McpCredentialPolicy::HostFallbackAllowed
+                && headers.iter().any(|(name, env_var)| {
+                    name.eq_ignore_ascii_case("authorization")
+                        && std::env::var(env_var).is_ok_and(|value| {
+                            !value.trim().is_empty() && valid_http_header_value(&value)
+                        })
+                })
+        }) =>
+        {
+            Some(url)
+        }
+        McpServerTransportConfig::StreamableHttp { .. }
+        | McpServerTransportConfig::Stdio { .. } => None,
+    }
 }
 
 fn product_http_params(
@@ -295,7 +475,11 @@ fn tool_catalog_key(
     name: &str,
     config: &ProductServerConfig,
     identity: Option<&str>,
+    oauth: Option<&ProductOAuth>,
 ) -> Option<CacheKey> {
+    // Stored OAuth credentials, or an unreadable store, give the catalog a user identity the
+    // configuration cannot represent.
+    let stored_credentials = oauth.is_some_and(|oauth| !matches!(oauth.credentials, Ok(None)));
     if let McpServerTransportConfig::StreamableHttp {
         http_headers_helper,
         ..
@@ -303,7 +487,8 @@ fn tool_catalog_key(
         && (http_headers_helper.is_some()
             || config.oauth.is_some()
             || config.scopes.is_some()
-            || config.oauth_resource.is_some())
+            || config.oauth_resource.is_some()
+            || stored_credentials)
     {
         return None;
     }
@@ -440,7 +625,15 @@ fn http_headers_with_env(
 }
 
 /// A digest of the fields whose change requires a new connection in the source.
-fn connection_identity(server: &ResolvedMcpServer, local_process_cwd: &Path) -> String {
+///
+/// With stored OAuth active, the source also compares the store policy, refresh owner and the
+/// configured client ID and secret; callback settings only affect a later login. The stored
+/// credentials themselves are compared at reuse time against the live connection's credentials.
+fn connection_identity(
+    server: &ResolvedMcpServer,
+    local_process_cwd: &Path,
+    oauth: Option<&ProductOAuth>,
+) -> String {
     let config = server.config();
     let host_plugin_root = match server.source() {
         McpServerSource::Plugin(plugin) => plugin.host_root().map(ToString::to_string),
@@ -471,6 +664,16 @@ fn connection_identity(server: &ResolvedMcpServer, local_process_cwd: &Path) -> 
         "local_stdio_fallback_cwd": local_stdio_fallback_cwd,
         "referenced_environment_variables": referenced_environment_variables,
         "agent_plugin": server.source().is_agent_plugin(),
+        "oauth": oauth.map(|oauth| serde_json::json!({
+            "store_mode": format!("{:?}", oauth.policy.store_mode),
+            "keyring_backend_kind": format!("{:?}", oauth.policy.keyring_backend_kind),
+            "refresh_mode": format!("{:?}", oauth.policy.refresh_mode),
+            "client_id": config.oauth.as_ref().and_then(|oauth| oauth.client_id.as_deref()),
+            "client_secret": config
+                .oauth
+                .as_ref()
+                .and_then(|oauth| oauth.client_secret.as_deref().map(String::as_str)),
+        })),
     });
     let digest = Sha256::digest(identity.to_string().as_bytes());
     digest

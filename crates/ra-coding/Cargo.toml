@@ -52,7 +52,7 @@ ra-runtime = { workspace = true }
 ra-prompt = { workspace = true }
 ra-context = { workspace = true }
 ra-exec = { workspace = true }
-ra-mcp = { workspace = true, features = ["http"] }
+ra-mcp = { workspace = true, features = ["oauth"] }
 ra-patch = { workspace = true }
 ra-tools = { workspace = true }
 ra-protocol = { workspace = true }

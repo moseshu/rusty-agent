@@ -19,13 +19,24 @@
 //! - Storage metrics come from the source's `OTel` instrumentation and are omitted with it. The
 //!   `tracing` warnings remain.
 //! - The keyring service carries this product's name.
+//! - RMCP's discovery logs carry raw metadata URLs and challenges. Status discovery, connection
+//!   setup and refresh resolve metadata with those logs suppressed; returned errors keep the chain.
+//! - The source prepares and persists credentials around each RMCP client operation. The native
+//!   client owns operations here, so the refresh owner runs as transport hooks around each HTTP
+//!   request (see `connection.rs`); refreshes still complete in owned tasks.
 
 mod auth_status;
 mod callback;
+mod client_credentials;
+mod connection;
+mod credential_store;
 mod discovery;
 mod http_client;
+mod issuer_binding;
+mod persistor;
 mod refresh_lock;
 mod resolved_store;
+mod runtime;
 mod status;
 mod store_lock;
 
@@ -79,13 +90,18 @@ pub use self::auth_status::determine_streamable_http_auth_status;
 pub use self::auth_status::determine_streamable_http_auth_status_from_credentials;
 pub use self::auth_status::discover_streamable_http_oauth;
 pub use self::callback::McpOAuthCallbackMode;
+pub(crate) use self::connection::{
+    OAuthConnectionFactory, OAuthConnectionPolicy, SharedOAuthConnectionFactory,
+};
 pub use self::discovery::discover_authorization_metadata;
 pub use self::http_client::StreamableHttpRedirectMode;
+pub(crate) use self::http_client::build_default_headers;
 pub(crate) use self::refresh_lock::RefreshCredentialLock;
 pub(crate) use self::resolved_store::ResolvedOAuthCredentialStore;
 pub(crate) use self::resolved_store::resolve_oauth_tokens_from_store_policy;
 use self::resolved_store::try_resolve_oauth_tokens_from_store_policy;
-pub(crate) use self::status::{AuthStatusProbe, unavailable_auth_status};
+pub use self::runtime::McpOAuthRefreshMode;
+pub(crate) use self::status::{AuthStatusProbe, startup_failure_reason, unavailable_auth_status};
 
 const KEYRING_SERVICE: &str = "Rusty Agent MCP Credentials";
 const MCP_OAUTH_SECRET_PREFIX: &str = "MCP_OAUTH";
@@ -182,23 +198,7 @@ impl StoredOAuthCredentialSnapshot {
         store_mode: OAuthCredentialsStoreMode,
         keyring_backend_kind: AuthKeyringBackendKind,
     ) -> Result<Option<Self>> {
-        match try_resolve_oauth_tokens_from_store_policy(
-            home,
-            &DefaultKeyringStore,
-            server_name,
-            url,
-            store_mode,
-            keyring_backend_kind,
-        ) {
-            Ok(Some(mut resolved)) => {
-                resolved.tokens.token_response.0.set_expires_in(None);
-                Ok(Some(Self {
-                    credentials: resolved.tokens,
-                    store: resolved.store,
-                    store_was_contended: false,
-                }))
-            }
-            Ok(None) => Ok(None),
+        match Self::try_read_for_runtime(home, server_name, url, store_mode, keyring_backend_kind) {
             Err(error) if oauth_store_is_contended(&error) => Ok(previous
                 .filter(|previous| {
                     previous.credentials.server_name == server_name
@@ -208,8 +208,26 @@ impl StoredOAuthCredentialSnapshot {
                     store_was_contended: true,
                     ..previous.clone()
                 })),
-            Err(error) => Err(error),
+            result => result,
         }
+    }
+
+    pub(crate) fn try_read_for_runtime(
+        home: &Path,
+        server_name: &str,
+        url: &str,
+        store_mode: OAuthCredentialsStoreMode,
+        keyring_backend_kind: AuthKeyringBackendKind,
+    ) -> Result<Option<Self>> {
+        try_resolve_oauth_tokens_from_store_policy(
+            home,
+            &DefaultKeyringStore,
+            server_name,
+            url,
+            store_mode,
+            keyring_backend_kind,
+        )
+        .map(|resolved| resolved.map(|resolved| Self::new(resolved.tokens, resolved.store)))
     }
 
     /// Rereads the selected authority without waiting for a contended credential-store lock.
@@ -328,7 +346,7 @@ pub fn stored_oauth_credential_snapshot(
     )))
 }
 
-fn oauth_store_is_contended(error: &Error) -> bool {
+pub(crate) fn oauth_store_is_contended(error: &Error) -> bool {
     matches!(
         error.downcast_ref::<OAuthStoreLockFailure>(),
         Some(OAuthStoreLockFailure::Timeout { acquire_timeout, .. })
@@ -1318,5 +1336,6 @@ pub mod test_api {
     pub use super::auth_status::test_api::*;
     pub use super::callback::test_api::*;
     pub use super::http_client::test_api::*;
+    pub use super::runtime::test_api::*;
     pub use super::status::test_api::*;
 }

@@ -1,5 +1,24 @@
 // Adapted from openai/codex (Apache-2.0) @ e58bf8f5233b51e7cd1679d947e3028c1ed91b06, modified.
-//! Detects Bearer insufficient-scope challenges without recording response headers.
+//! Parses Bearer `WWW-Authenticate` challenges without recording response headers.
+//!
+//! Response headers are matched in place; only the challenge a caller asked for is copied out.
+
+use reqwest::header::{HeaderMap, WWW_AUTHENTICATE};
+
+/// A Bearer `insufficient_scope` challenge and the scope it asks for, if valid.
+///
+/// The header keeps only its scheme for the reason given at [`authenticate_schemes`].
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct InsufficientScopeChallenge {
+    pub(crate) www_authenticate_header: String,
+    pub(crate) required_scope: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct BearerInsufficientScope {
+    required_scope: Option<String>,
+}
+
 type AuthParameter<'a> = (&'a str, Option<String>);
 type ChallengeStart<'a> = (&'a str, Option<AuthParameter<'a>>);
 
@@ -14,12 +33,15 @@ enum Parameter {
 #[derive(Default)]
 struct BearerChallenge {
     error: Parameter,
+    scope: Parameter,
 }
 
 impl BearerChallenge {
     fn add_parameter(&mut self, name: &str, value: Option<String>) {
         let parameter = if name.eq_ignore_ascii_case("error") {
             &mut self.error
+        } else if name.eq_ignore_ascii_case("scope") {
+            &mut self.scope
         } else {
             return;
         };
@@ -32,20 +54,83 @@ impl BearerChallenge {
         };
     }
 
-    fn insufficient_scope(&self) -> bool {
-        matches!(&self.error, Parameter::Value(error) if error == "insufficient_scope")
+    fn into_insufficient_scope(self) -> Option<BearerInsufficientScope> {
+        match self.error {
+            Parameter::Value(error) if error == "insufficient_scope" => {
+                Some(BearerInsufficientScope {
+                    required_scope: match self.scope {
+                        Parameter::Value(scope) if valid_scope(&scope) => Some(scope),
+                        Parameter::Missing | Parameter::Value(_) | Parameter::Invalid => None,
+                    },
+                })
+            }
+            Parameter::Missing | Parameter::Value(_) | Parameter::Invalid => None,
+        }
     }
 }
 
-pub(super) fn has_insufficient_scope(headers: &reqwest::header::HeaderMap) -> bool {
+/// Finds a Bearer insufficient-scope challenge among all `WWW-Authenticate`
+/// response header field values.
+pub(crate) fn insufficient_scope_challenge(
+    headers: &HeaderMap,
+) -> Option<InsufficientScopeChallenge> {
     headers
-        .get_all(reqwest::header::WWW_AUTHENTICATE)
+        .get_all(WWW_AUTHENTICATE)
         .iter()
         .filter_map(|header| header.to_str().ok())
-        .any(|header| parse_bearer_insufficient_scope(header) == Some(true))
+        .find_map(|header| {
+            parse_bearer_insufficient_scope(header).map(|challenge| InsufficientScopeChallenge {
+                www_authenticate_header: "Bearer".to_owned(),
+                required_scope: challenge.required_scope,
+            })
+        })
 }
 
-fn parse_bearer_insufficient_scope(header: &str) -> Option<bool> {
+/// Whether any `WWW-Authenticate` value is a Bearer insufficient-scope challenge.
+pub(crate) fn has_insufficient_scope(headers: &HeaderMap) -> bool {
+    insufficient_scope_challenge(headers).is_some()
+}
+
+/// The auth schemes of every `WWW-Authenticate` value, joined as RFC 9110 permits for list
+/// fields, or `None` without the header.
+///
+/// The source keeps the raw values. RMCP's worker logs fatal transport errors with their Debug
+/// output, and challenge parameters carry server-chosen values, so only the schemes survive.
+pub(crate) fn authenticate_schemes(headers: &HeaderMap) -> Option<String> {
+    let mut present = false;
+    let mut schemes = Vec::new();
+    for header in headers.get_all(WWW_AUTHENTICATE) {
+        present = true;
+        let Some(segments) = header.to_str().ok().and_then(split_unquoted_segments) else {
+            continue;
+        };
+        for segment in segments {
+            if parse_auth_param(segment).is_none()
+                && let Some((scheme, _)) = parse_challenge_start(segment)
+            {
+                schemes.push(scheme);
+            }
+        }
+    }
+    present.then(|| schemes.join(", "))
+}
+
+/// Parses a Bearer `WWW-Authenticate` challenge with an `insufficient_scope`
+/// error and extracts its optional required scope.
+///
+/// RFC 9110 section 11.2 defines challenge parameters as `auth-param` values
+/// whose values are either `token` or `quoted-string`. Quoted strings use HTTP
+/// syntax rather than JSON: section 5.6.4 requires recipients to replace each
+/// `quoted-pair` with its escaped octet.
+///
+/// RFC 6750 section 3 permits `scope` in the Bearer challenge at most once.
+/// After HTTP quoted-string processing, each scope token can contain `%x21`,
+/// `%x23-5B`, or `%x5D-7E`, with `%x20` separating multiple tokens. Therefore
+/// returned scopes cannot contain `"` or `\`, even when those characters occur
+/// in the header encoding.
+///
+/// RMCP has related parsing logic, but it is private to that crate.
+fn parse_bearer_insufficient_scope(header: &str) -> Option<BearerInsufficientScope> {
     let segments = split_unquoted_segments(header)?;
     let mut bearer_challenge: Option<BearerChallenge> = None;
 
@@ -57,11 +142,11 @@ fn parse_bearer_insufficient_scope(header: &str) -> Option<bool> {
             continue;
         }
 
-        if bearer_challenge
+        if let Some(challenge) = bearer_challenge
             .take()
-            .is_some_and(|challenge| challenge.insufficient_scope())
+            .and_then(BearerChallenge::into_insufficient_scope)
         {
-            return Some(true);
+            return Some(challenge);
         }
 
         let (scheme, parameter) = parse_challenge_start(segment)?;
@@ -74,7 +159,7 @@ fn parse_bearer_insufficient_scope(header: &str) -> Option<bool> {
         }
     }
 
-    Some(bearer_challenge.is_some_and(|challenge| challenge.insufficient_scope()))
+    bearer_challenge.and_then(BearerChallenge::into_insufficient_scope)
 }
 
 fn parse_challenge_start(segment: &str) -> Option<ChallengeStart<'_>> {
@@ -143,6 +228,15 @@ fn split_unquoted_segments(header: &str) -> Option<Vec<&str>> {
         segments.push(&header[segment_start..]);
         Some(segments)
     }
+}
+
+fn valid_scope(scope: &str) -> bool {
+    scope.split(' ').all(|token| {
+        !token.is_empty()
+            && token
+                .bytes()
+                .all(|byte| matches!(byte, b'!' | b'#'..=b'[' | b']'..=b'~'))
+    })
 }
 
 fn is_http_token(value: &str) -> bool {

@@ -43,6 +43,15 @@ pub enum McpAuthStatus {
     OAuth,
 }
 
+/// Why a server failed to start, when the client can act on it.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum McpServerStartupFailureReason {
+    /// Stored OAuth credentials were rejected; the user must sign in again.
+    ReauthenticationRequired,
+}
+
 /// Inventory detail requested by a client; omission means full inventory.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +135,8 @@ pub struct McpServerStatus {
     lifecycle_error_code: Option<String>,
     #[serde(skip)]
     startup_error: Option<String>,
+    #[serde(skip)]
+    startup_failure_reason: Option<McpServerStartupFailureReason>,
 }
 
 impl McpServerStatus {
@@ -147,6 +158,7 @@ impl McpServerStatus {
             lifecycle_phase: None,
             lifecycle_error_code: None,
             startup_error: None,
+            startup_failure_reason: None,
         }
     }
 
@@ -172,6 +184,22 @@ impl McpServerStatus {
     #[must_use]
     pub fn with_startup_error(mut self, error: impl Into<String>) -> Self {
         self.startup_error = Some(error.into());
+        self
+    }
+
+    /// Actionable startup failure reason carried to the startup notification.
+    #[must_use]
+    pub const fn startup_failure_reason(&self) -> Option<McpServerStartupFailureReason> {
+        self.startup_failure_reason
+    }
+
+    /// Supplies the startup failure reason computed by the host.
+    #[must_use]
+    pub const fn with_startup_failure_reason(
+        mut self,
+        reason: McpServerStartupFailureReason,
+    ) -> Self {
+        self.startup_failure_reason = Some(reason);
         self
     }
 

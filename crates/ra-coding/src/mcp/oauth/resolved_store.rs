@@ -1,9 +1,9 @@
 // Adapted from openai/codex (Apache-2.0) @ e58bf8f5233b51e7cd1679d947e3028c1ed91b06, modified.
 //! Resolves the configured MCP OAuth store and pins that concrete source for one client lifecycle.
 //!
-//! The source also records storage metrics against the originating client; those come from its
-//! `OTel` instrumentation and are omitted with it. Refresh-token retirement and refresh-persistence
-//! belong to the refresh transaction and arrive with it.
+//! The source also records storage metrics against the originating client, including a separate
+//! refresh-persistence milestone; those come from its `OTel` instrumentation and are omitted with
+//! it, so refresh persistence is an ordinary pinned save here.
 
 use anyhow::Context;
 use anyhow::Result;
@@ -17,10 +17,21 @@ use super::OAuthStore;
 use super::OAuthStoreLock;
 use super::OAuthStoreLockFailure;
 use super::StoredOAuthTokens;
+use super::compute_store_key;
+use super::delete_oauth_tokens_from_direct_keyring;
+use super::delete_oauth_tokens_from_file;
+use super::delete_oauth_tokens_from_secrets_keyring;
 use super::load_oauth_tokens_from_file;
 use super::load_oauth_tokens_from_file_with_lock_held;
 use super::load_oauth_tokens_from_keyring;
 use super::load_oauth_tokens_from_secrets_keyring_with_lock_held;
+use super::normalized_oauth_credentials;
+use super::read_fallback_file_unlocked;
+use super::save_oauth_tokens_to_direct_keyring;
+use super::save_oauth_tokens_to_file;
+use super::save_oauth_tokens_to_secrets_keyring_with_lock_held;
+use super::save_oauth_tokens_with_keyring;
+use super::write_fallback_file;
 
 /// Concrete credential store resolved for one MCP OAuth client lifecycle.
 ///
@@ -53,13 +64,6 @@ impl ResolvedOAuthCredentialStore {
     }
 
     /// Loads credentials only from this already-resolved authority.
-    #[cfg_attr(
-        not(feature = "test-api"),
-        expect(
-            dead_code,
-            reason = "The refresh transaction rereads through the pinned store."
-        )
-    )]
     ///
     /// Unlike `resolve_oauth_tokens_from_store_policy`, this never evaluates configured
     /// `Auto` fallback policy.
@@ -119,6 +123,124 @@ impl ResolvedOAuthCredentialStore {
                     url,
                 )
                 .map_err(anyhow::Error::from)
+            }
+        }
+    }
+    /// Saves credentials only to this already-resolved authority.
+    pub(crate) fn save<K: KeyringStore + Clone + 'static>(
+        self,
+        home: &Path,
+        keyring_store: &K,
+        server_name: &str,
+        tokens: &StoredOAuthTokens,
+    ) -> Result<()> {
+        match self.backend {
+            Backend::File => save_oauth_tokens_to_file(home, tokens),
+            Backend::Keyring(keyring_backend_kind) => save_oauth_tokens_with_keyring(
+                home,
+                keyring_store,
+                keyring_backend_kind,
+                server_name,
+                tokens,
+            ),
+        }
+    }
+
+    /// Retires a rejected refresh token only while its durable snapshot still matches.
+    ///
+    /// File and Secrets keep one exclusive aggregate lock across the comparison and write,
+    /// including against legacy writers that do not take the caller's refresh guard. Direct
+    /// keyring callers must hold that guard.
+    pub(crate) fn retire_refresh_token_if_matches<K: KeyringStore + Clone + 'static>(
+        self,
+        home: &Path,
+        keyring_store: &K,
+        server_name: &str,
+        url: &str,
+        expected: &StoredOAuthTokens,
+    ) -> Result<()> {
+        let _store_lock = match self.backend {
+            Backend::File => Some(OAuthStoreLock::acquire_for_write(home, OAuthStore::File)?),
+            Backend::Keyring(AuthKeyringBackendKind::Secrets) => Some(
+                OAuthStoreLock::acquire_for_write(home, OAuthStore::Secrets)?,
+            ),
+            Backend::Keyring(AuthKeyringBackendKind::Direct) => None,
+        };
+        let mut file_key = None;
+        let current = match self.backend {
+            Backend::File => load_oauth_tokens_from_file_with_lock_held(home, server_name, url)?
+                .map(|(key, tokens)| {
+                    file_key = Some(key);
+                    tokens
+                }),
+            Backend::Keyring(AuthKeyringBackendKind::Secrets) => {
+                load_oauth_tokens_from_secrets_keyring_with_lock_held(
+                    home,
+                    keyring_store,
+                    server_name,
+                    url,
+                )?
+            }
+            Backend::Keyring(AuthKeyringBackendKind::Direct) => load_oauth_tokens_from_keyring(
+                home,
+                keyring_store,
+                AuthKeyringBackendKind::Direct,
+                server_name,
+                url,
+            )?,
+        };
+        if normalized_oauth_credentials(current.as_ref())
+            != normalized_oauth_credentials(Some(expected))
+        {
+            return Ok(());
+        }
+        let mut retired = expected.clone();
+        retired.token_response.0.set_refresh_token(None);
+        match self.backend {
+            Backend::File => {
+                let mut store =
+                    read_fallback_file_unlocked(home)?.context("OAuth file disappeared")?;
+                // Reuse the key we compared: another binary may compute a different key.
+                let key = file_key.context("missing loaded OAuth file key")?;
+                store
+                    .get_mut(&key)
+                    .context("OAuth file entry disappeared")?
+                    .refresh_token = None;
+                write_fallback_file(home, &store)
+            }
+            Backend::Keyring(AuthKeyringBackendKind::Secrets) => {
+                let serialized =
+                    serde_json::to_string(&retired).context("failed to serialize OAuth tokens")?;
+                save_oauth_tokens_to_secrets_keyring_with_lock_held(
+                    home,
+                    keyring_store,
+                    server_name,
+                    &retired,
+                    &serialized,
+                )
+            }
+            Backend::Keyring(AuthKeyringBackendKind::Direct) => {
+                save_oauth_tokens_to_direct_keyring(keyring_store, server_name, &retired)
+            }
+        }
+    }
+
+    /// Deletes credentials only from this already-resolved authority.
+    pub(crate) fn delete<K: KeyringStore + Clone + 'static>(
+        self,
+        home: &Path,
+        keyring_store: &K,
+        server_name: &str,
+        url: &str,
+    ) -> Result<bool> {
+        match self.backend {
+            Backend::File => compute_store_key(server_name, url)
+                .and_then(|key| delete_oauth_tokens_from_file(home, &key)),
+            Backend::Keyring(AuthKeyringBackendKind::Direct) => {
+                delete_oauth_tokens_from_direct_keyring(keyring_store, server_name, url)
+            }
+            Backend::Keyring(AuthKeyringBackendKind::Secrets) => {
+                delete_oauth_tokens_from_secrets_keyring(home, keyring_store, server_name, url)
             }
         }
     }

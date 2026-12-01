@@ -1,0 +1,345 @@
+// Adapted from openai/codex (Apache-2.0) @ e58bf8f5233b51e7cd1679d947e3028c1ed91b06, modified.
+//! Stored MCP OAuth credentials for a server that belongs to a remote executor.
+//!
+//! The source builds the OAuth transport over the environment's HTTP client, so discovery,
+//! refresh and protocol requests travel through the executor, and the stored credential is named
+//! for that environment. A local server's credential under the bare name is never used.
+
+#[path = "mcp_oauth_support/mod.rs"]
+mod support;
+
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use futures::SinkExt;
+use futures::StreamExt;
+use oauth2::RefreshToken;
+use pretty_assertions::assert_eq;
+use ra_coding::mcp::CodingMcpRuntime;
+use ra_coding::mcp::oauth::StoredOAuthTokens;
+use ra_coding::mcp::oauth::save_oauth_tokens;
+use ra_coding::mcp::product_mcp_servers_with_executor_and_oauth_for_test;
+use ra_config::AuthKeyringBackendKind;
+use ra_config::OAuthCredentialsStoreMode;
+use ra_executor::protocol::HTTP_REQUEST_BODY_DELTA_METHOD;
+use ra_executor::protocol::HTTP_REQUEST_METHOD;
+use ra_executor::protocol::HttpHeader;
+use ra_executor::protocol::HttpRequestBodyDeltaNotification;
+use ra_executor::protocol::HttpRequestParams;
+use ra_executor::protocol::HttpRequestResponse;
+use ra_executor::protocol::JSONRPCMessage;
+use ra_executor::protocol::JSONRPCNotification;
+use ra_executor::protocol::JSONRPCResponse;
+use ra_mcp::McpServerRegistration;
+use ra_mcp::ResolvedMcpCatalog;
+use ra_mcp::tool::McpDiscoveryOptions;
+use ra_protocol::server::protocol::McpServerConnectionStatus as Status;
+use serde_json::Value;
+use serde_json::json;
+use support::TempHome;
+use support::sample_tokens;
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+const URL: &str = "http://executor-only.invalid/mcp";
+const ACCEPTED: &str = "Bearer executor-token";
+
+type Requests = Arc<Mutex<Vec<(String, String, Option<String>)>>>;
+
+fn response(
+    path: &str,
+    method: &str,
+    authorization: Option<&str>,
+    message: &Value,
+) -> (u16, Vec<(&'static str, String)>, Vec<u8>) {
+    let json = |body: Value| serde_json::to_vec(&body).unwrap();
+    match (method, path) {
+        ("GET", "/.well-known/oauth-authorization-server/mcp") => (
+            200,
+            vec![("content-type", "application/json".into())],
+            json(json!({
+                "issuer": URL,
+                "authorization_endpoint": "http://executor-only.invalid/oauth/authorize",
+                "token_endpoint": "http://executor-only.invalid/oauth/token",
+            })),
+        ),
+        (_, "/mcp") if authorization != Some(ACCEPTED) => (
+            401,
+            vec![("www-authenticate", r#"Bearer error="invalid_token""#.into())],
+            Vec::new(),
+        ),
+        ("GET", "/mcp") => (405, Vec::new(), Vec::new()),
+        ("DELETE", "/mcp") => (200, Vec::new(), Vec::new()),
+        ("POST", "/mcp") => {
+            let initialize = message["method"] == "initialize";
+            let result = match message["method"].as_str() {
+                Some("initialize") => json!({
+                    "protocolVersion":"2025-11-25","capabilities":{"tools":{}},
+                    "serverInfo":{"name":"executor-oauth","version":"1"}
+                }),
+                Some("tools/list") => json!({"tools":[]}),
+                Some(method) if method.starts_with("notifications/") => {
+                    return (202, Vec::new(), Vec::new());
+                }
+                _ => json!({}),
+            };
+            let mut headers = vec![("content-type", "application/json".into())];
+            if initialize {
+                headers.push(("mcp-session-id", "session-1".into()));
+            }
+            (
+                200,
+                headers,
+                json(json!({"jsonrpc":"2.0","id":message["id"],"result":result})),
+            )
+        }
+        _ => (404, Vec::new(), Vec::new()),
+    }
+}
+
+async fn serve_executor(socket: tokio::net::TcpStream, requests: Requests) {
+    let mut websocket = tokio_tungstenite::accept_async(socket).await.unwrap();
+    while let Some(Ok(WsMessage::Text(text))) = websocket.next().await {
+        let JSONRPCMessage::Request(request) = serde_json::from_str(&text).unwrap() else {
+            continue;
+        };
+        if request.method == "initialize" {
+            let result = json!({"sessionId":"executor-oauth","environmentInfo":{
+                "shell":{"name":"bash","path":"/bin/bash"},
+                "capabilities":{"httpHeaderEnvVars":true}
+            }});
+            websocket
+                .send(WsMessage::Text(
+                    serde_json::to_string(&JSONRPCResponse {
+                        id: request.id,
+                        result,
+                    })
+                    .unwrap()
+                    .into(),
+                ))
+                .await
+                .unwrap();
+            continue;
+        }
+        assert_eq!(request.method, HTTP_REQUEST_METHOD);
+        let params: HttpRequestParams = serde_json::from_value(request.params.unwrap()).unwrap();
+        let path = params
+            .url
+            .strip_prefix("http://executor-only.invalid")
+            .unwrap()
+            .to_owned();
+        let authorization = params
+            .headers
+            .iter()
+            .find(|header| header.name.eq_ignore_ascii_case("authorization"))
+            .map(|header| header.value.clone());
+        requests
+            .lock()
+            .unwrap()
+            .push((params.method.clone(), path.clone(), authorization.clone()));
+        let message = params.body.as_ref().map_or(Value::Null, |body| {
+            serde_json::from_slice(body.as_ref()).unwrap_or(Value::Null)
+        });
+        let (status, headers, body) =
+            response(&path, &params.method, authorization.as_deref(), &message);
+        let headers = headers
+            .into_iter()
+            .map(|(name, value)| HttpHeader {
+                name: name.into(),
+                value,
+                value_env_var: None,
+            })
+            .collect();
+        let streamed = params.stream_response;
+        let result = HttpRequestResponse {
+            status,
+            headers,
+            body: if streamed {
+                Vec::new().into()
+            } else {
+                body.clone().into()
+            },
+        };
+        websocket
+            .send(WsMessage::Text(
+                serde_json::to_string(&JSONRPCResponse {
+                    id: request.id,
+                    result: serde_json::to_value(result).unwrap(),
+                })
+                .unwrap()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        if streamed {
+            let delta = HttpRequestBodyDeltaNotification {
+                request_id: params.request_id,
+                seq: 1,
+                delta: body.into(),
+                done: true,
+                error: None,
+            };
+            websocket
+                .send(WsMessage::Text(
+                    serde_json::to_string(&JSONRPCNotification {
+                        method: HTTP_REQUEST_BODY_DELTA_METHOD.into(),
+                        params: Some(serde_json::to_value(delta).unwrap()),
+                    })
+                    .unwrap()
+                    .into(),
+                ))
+                .await
+                .unwrap();
+        }
+    }
+}
+
+fn executor_config() -> ra_config::McpServerConfig {
+    let mut config: ra_config::McpServerConfig =
+        serde_json::from_value(json!({"url": URL, "startup_timeout_sec": 5})).unwrap();
+    config.environment_id = "remote".to_owned();
+    config
+}
+
+fn tokens(name: &str, access_token: &str) -> StoredOAuthTokens {
+    let mut tokens = sample_tokens();
+    tokens.server_name = name.to_owned();
+    tokens.url = URL.to_owned();
+    tokens.issuer = Some(URL.to_owned());
+    tokens.token_response.0 = oauth2::StandardTokenResponse::new(
+        oauth2::AccessToken::new(access_token.to_owned()),
+        oauth2::basic::BasicTokenType::Bearer,
+        Default::default(),
+    );
+    tokens
+        .token_response
+        .0
+        .set_refresh_token(Some(RefreshToken::new("refresh-token".to_owned())));
+    let in_an_hour = std::time::SystemTime::now() + Duration::from_secs(3600);
+    tokens.expires_at = Some(
+        u64::try_from(
+            in_an_hour
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap(),
+    );
+    tokens
+}
+
+async fn save(home: &std::path::Path, name: &str, access_token: &str) {
+    save_oauth_tokens(
+        home,
+        name,
+        &tokens(name, access_token),
+        OAuthCredentialsStoreMode::File,
+        AuthKeyringBackendKind::Direct,
+    )
+    .await
+    .unwrap();
+}
+
+async fn connect(home: &std::path::Path) -> (Arc<CodingMcpRuntime>, Requests) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let requests = Requests::default();
+    let served = requests.clone();
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            tokio::spawn(serve_executor(socket, served.clone()));
+        }
+    });
+    let manager = ra_executor::EnvironmentManager::create_for_tests(Some(url), None).await;
+    let mut catalog = ResolvedMcpCatalog::builder();
+    catalog.register(McpServerRegistration::from_executor_config(
+        "docs".into(),
+        executor_config(),
+    ));
+    let cwd = tempfile::tempdir().unwrap();
+    let plan = product_mcp_servers_with_executor_and_oauth_for_test(
+        &catalog.build(),
+        cwd.path(),
+        &manager,
+        home,
+        OAuthCredentialsStoreMode::File,
+    );
+    assert!(plan.unavailable.is_empty(), "{:?}", plan.unavailable);
+    let runtime = CodingMcpRuntime::new(plan.servers, McpDiscoveryOptions::new()).unwrap();
+    runtime.connect_all().await.unwrap();
+    (runtime, requests)
+}
+
+fn protocol_requests(requests: &Requests) -> Vec<(String, Option<String>)> {
+    requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(method, path, _)| path == "/mcp" && method != "GET")
+        .map(|(method, _, authorization)| (method.clone(), authorization.clone()))
+        .collect()
+}
+
+#[tokio::test]
+async fn executor_server_uses_its_environment_credential_through_the_executor() {
+    let home = TempHome::new();
+    let credential_name = executor_config().oauth_credential_name("docs").into_owned();
+    assert!(
+        credential_name.starts_with("executor:"),
+        "{credential_name}"
+    );
+    save(home.path(), &credential_name, "executor-token").await;
+    // A local server with the same name and URL keeps a separate credential.
+    save(home.path(), "docs", "local-token").await;
+
+    let (runtime, requests) = connect(home.path()).await;
+    let status = runtime.get_mcp_status().remove(0);
+    assert_eq!(
+        status.runtime_status(),
+        Some(Status::Connected),
+        "{status:?}"
+    );
+    runtime.shutdown().await.unwrap();
+
+    let protocol = protocol_requests(&requests);
+    assert!(
+        protocol.iter().any(|(method, _)| method == "DELETE"),
+        "{protocol:?}"
+    );
+    assert!(
+        protocol
+            .iter()
+            .all(|(_, authorization)| authorization.as_deref() == Some(ACCEPTED)),
+        "{protocol:?}"
+    );
+    // OAuth metadata discovery also went through the executor.
+    assert!(
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, path, _)| path.starts_with("/.well-known/"))
+    );
+}
+
+#[tokio::test]
+async fn executor_server_never_uses_a_local_servers_credential() {
+    let home = TempHome::new();
+    save(home.path(), "docs", "executor-token").await;
+
+    let (runtime, requests) = connect(home.path()).await;
+    let status = runtime.get_mcp_status().remove(0);
+    assert_eq!(
+        status.runtime_status(),
+        Some(Status::AuthenticationRequired),
+        "{status:?}"
+    );
+    runtime.shutdown().await.unwrap();
+    assert!(
+        protocol_requests(&requests)
+            .iter()
+            .all(|(_, authorization)| authorization.is_none()),
+        "{:?}",
+        requests.lock().unwrap()
+    );
+}
