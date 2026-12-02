@@ -390,6 +390,16 @@ impl CodingThreadHooks {
         }
     }
 
+    /// Returns the published plugin and MCP settings for integration tests.
+    #[cfg(feature = "test-api")]
+    #[doc(hidden)]
+    pub async fn runtime_config_for_test(&self) -> Option<crate::plugins::PluginRuntimeConfig> {
+        match self.refresh.get() {
+            Some(refresh) => Some(refresh.runtime_config_for_test().await),
+            None => None,
+        }
+    }
+
     /// Installs the same production hook and step bindings as the default factory.
     #[cfg(feature = "test-api")]
     #[doc(hidden)]

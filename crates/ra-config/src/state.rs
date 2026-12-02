@@ -428,6 +428,25 @@ impl ConfigLayerStack {
         }
     }
 
+    /// Replaces session flags with those from a loaded session, keeping this stack's
+    /// non-session layers, requirements and loader metadata.
+    pub fn with_session_layers_from(mut self, session: &Self) -> std::io::Result<Self> {
+        let is_session_layer =
+            |layer: &ConfigLayerEntry| layer.name == ConfigLayerSource::SessionFlags;
+        self.layers.retain(|layer| !is_session_layer(layer));
+        self.layers.extend(
+            session
+                .layers
+                .iter()
+                .filter(|layer| is_session_layer(layer))
+                .cloned(),
+        );
+        self.layers.sort_by_key(|layer| layer.name.precedence());
+        validate_enabled_config_layers(&self.layers)?;
+        verify_layer_ordering(&self.layers)?;
+        Ok(self)
+    }
+
     /// Returns the merged config-layer view.
     ///
     /// Required provider definitions replace local entries before deserialization.

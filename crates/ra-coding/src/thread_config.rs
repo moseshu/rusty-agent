@@ -7,7 +7,10 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use ra_config::ConfigLayerSource;
+use ra_config::{
+    ConfigLayerSource, ConfigLayerStack, Constrained, Feature, FeatureConfigSource,
+    FeatureOverrides, Features, FeaturesToml, ManagedFeatures, types::PluginsConfigToml,
+};
 use ra_core::session::SessionId;
 use ra_mcp::tool::{McpDiscoveryOptions, McpToolNaming};
 use tokio::sync::watch;
@@ -17,7 +20,7 @@ use crate::{
     config::{Config, ConfigBuilder},
     hooks::ProductHookRuntime,
     mcp::{CodingMcpRuntime, RuntimeMcpPlan},
-    plugins::{PluginServices, PluginSnapshot},
+    plugins::{PluginConfigManager, PluginServices, PluginSnapshot},
     thread_executor_mcp::{
         ExecutorMcpReadiness, ExecutorMcpSelection, StartupRetry, ThreadMcpDiscovery,
     },
@@ -149,6 +152,11 @@ impl ThreadConfigRefresh {
     pub(crate) async fn applied_generation(&self) -> u64 {
         let generation = self.state.lock().await.generation;
         generation.reload.wrapping_add(generation.sources)
+    }
+
+    #[cfg(feature = "test-api")]
+    pub(crate) async fn runtime_config_for_test(&self) -> crate::plugins::PluginRuntimeConfig {
+        self.state.lock().await.config.plugin_runtime_config()
     }
 
     pub(crate) async fn feature_config_context(
@@ -406,11 +414,48 @@ impl ThreadConfigRefresh {
     }
 
     async fn reload(&self, current: &Config) -> io::Result<Config> {
-        let mut incoming = self.builder.clone().build().await?;
-        self.plugins
-            .config_manager
+        let mut incoming = self
+            .builder
+            .clone()
+            .build_with_session_layers(&current.config_layer_stack)
+            .await?;
+        let manager = &self.plugins.config_manager;
+        manager
             .apply_runtime_feature_enablement(&mut incoming.features, &incoming.config_layer_stack);
-        refreshed_config(current, &incoming)
+        let current_requirements = current.config_layer_stack.requirements();
+        let next_requirements = incoming.config_layer_stack.requirements();
+        let promote_mcp = current_requirements.mcp_servers != next_requirements.mcp_servers
+            || current_requirements.plugins != next_requirements.plugins
+            || current_requirements.feature_requirements != next_requirements.feature_requirements;
+
+        // Resolve the policy promotion before accepting the user layers. Publish the resulting
+        // snapshot once so hooks and MCP connections see the same generation.
+        let promoted;
+        let current = if promote_mcp {
+            let layers = incoming
+                .config_layer_stack
+                .with_user_layer_from(&current.config_layer_stack);
+            match refreshed_config(current, &incoming, layers, manager) {
+                Ok(config) => {
+                    promoted = config;
+                    &promoted
+                }
+                Err(error) => return Ok(rejected_refresh(current, &incoming, true, &error)),
+            }
+        } else {
+            current
+        };
+
+        let layers = current
+            .config_layer_stack
+            .with_user_layer_from(&incoming.config_layer_stack);
+        match refreshed_config(current, &incoming, layers, manager) {
+            Ok(mut config) => {
+                config.active_project = incoming.active_project;
+                Ok(config)
+            }
+            Err(error) => Ok(rejected_refresh(current, &incoming, false, &error)),
+        }
     }
 }
 
@@ -462,30 +507,71 @@ async fn mcp_plan(
     plan
 }
 
-/// Port Codex's user refresh: merge the user layers, retain the session's other layers, and
-/// refresh host-resolved MCP servers and their current requirements.
-fn refreshed_config(current: &Config, incoming: &Config) -> io::Result<Config> {
+fn refreshed_config(
+    current: &Config,
+    incoming: &Config,
+    layers: ConfigLayerStack,
+    manager: &PluginConfigManager,
+) -> io::Result<Config> {
     #[derive(serde::Deserialize)]
     struct RefreshToml {
         #[serde(default)]
-        plugins: ra_config::types::PluginsConfigToml,
+        plugins: PluginsConfigToml,
+        features: Option<FeaturesToml>,
     }
-    let layers = current
-        .config_layer_stack
-        .with_mcp_requirements_from(&incoming.config_layer_stack)
-        .with_user_layer_from(&incoming.config_layer_stack);
     let values: RefreshToml = layers
         .effective_config()
         .try_into()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let mut configured_features = Features::from_sources(
+        FeatureConfigSource {
+            features: values.features.as_ref(),
+            ..Default::default()
+        },
+        FeatureConfigSource::default(),
+        FeatureOverrides::default(),
+    );
+    for feature in [
+        Feature::SecretAuthStorage,
+        Feature::McpOAuthRefreshCoordination,
+    ] {
+        configured_features.set_enabled(feature, incoming.features.enabled(feature));
+    }
+    let mut features = ManagedFeatures::from_configured(
+        configured_features,
+        layers.requirements().feature_requirements.clone(),
+    )?;
+    manager.apply_runtime_feature_enablement(&mut features, &layers);
     let mut config = current.clone();
     config.config_layer_stack = layers;
     config.plugins = values.plugins;
-    config.active_project = incoming.active_project.clone();
     config.mcp_servers = incoming.mcp_servers.clone();
+    config.mcp_oauth_credentials_store_mode = incoming.mcp_oauth_credentials_store_mode;
     config
         .features
-        .refresh_mcp_features(&incoming.features)
+        .refresh_mcp_features(&features)
         .map_err(io::Error::other)?;
     Ok(config)
+}
+
+fn rejected_refresh(
+    current: &Config,
+    incoming: &Config,
+    promote_mcp: bool,
+    error: &io::Error,
+) -> Config {
+    tracing::warn!(%error, "rejected thread configuration refresh");
+    let mut config = current.clone();
+    // Keep the host-resolved server revocations even when retained layers fail to merge.
+    if promote_mcp {
+        config.mcp_servers = incoming.mcp_servers.clone();
+    }
+    config.config_layer_stack = config
+        .config_layer_stack
+        .with_mcp_requirements_from(&incoming.config_layer_stack);
+    if let Err(error) = config.features.refresh_mcp_features(&incoming.features) {
+        tracing::warn!(%error, "failed to apply managed MCP feature restrictions");
+        config.mcp_servers = Constrained::allow_any(HashMap::new());
+    }
+    config
 }

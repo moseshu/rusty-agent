@@ -1348,10 +1348,20 @@ impl ConfigBuilder {
 
     pub async fn build(self) -> std::io::Result<Config> {
         // Keep the large config-loading future off small runtime thread stacks.
-        Box::pin(self.build_inner()).await
+        Box::pin(self.build_inner(None)).await
     }
 
-    async fn build_inner(self) -> std::io::Result<Config> {
+    pub(crate) async fn build_with_session_layers(
+        self,
+        session_layers: &ConfigLayerStack,
+    ) -> std::io::Result<Config> {
+        Box::pin(self.build_inner(Some(session_layers))).await
+    }
+
+    async fn build_inner(
+        self,
+        session_layers: Option<&ConfigLayerStack>,
+    ) -> std::io::Result<Config> {
         let Self {
             codex_home,
             cli_overrides,
@@ -1392,6 +1402,10 @@ impl ConfigBuilder {
                 .unwrap_or(&ra_config::NoopThreadConfigLoader),
         )
         .await?;
+        let config_layer_stack = match session_layers {
+            Some(session_layers) => config_layer_stack.with_session_layers_from(session_layers)?,
+            None => config_layer_stack,
+        };
         let config_toml = config_toml_from_layers(&config_layer_stack).await?;
         let mut config = Config::load_config_with_layer_stack(
             LOCAL_FS.as_ref(),

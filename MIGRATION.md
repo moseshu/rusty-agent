@@ -2421,26 +2421,40 @@ continues in the background. The thread approval policy, models, and unrelated s
 settings retain their existing owners. In particular, reload preserves the hooks feature gate, legacy notify, and
 the original bypass-hook-trust value.
 
-The thread builder retains its CLI overrides and selected profile. Reload merges the incoming
-user layers for skills, plugins, and hooks with the retained layers. For MCP it takes the
-host-resolved ordinary server map with the current MCP, plugin, and relevant feature
-requirements. Compatible MCP connections survive and the existing hook refresh preserves
-running background handlers. Failed configuration loads retain the previous snapshot. Idle
-threads can run newly configured SessionEnd hooks without a turn in between.
+The thread builder retains its selected profile and applies the loaded thread's session overrides,
+including CLI flags, before resolving the refreshed configuration. Reload merges the incoming
+user layers for skills, plugins, and hooks with the retained layers. The ordinary MCP server map
+and `mcp_oauth_credentials_store` honor those session overrides, and MCP feature values are
+resolved from the merged layers. A change to the user-level store also takes effect on reload
+when the session inherits that setting. Compatible MCP connections survive and the existing hook
+refresh preserves running background handlers. Idle threads can run newly configured SessionEnd
+hooks without a turn in between.
+
+As in Codex, a reload whose MCP, plugin, or feature requirements changed first promotes the
+policy: the thread takes the reloaded system, project, and managed layers with the new
+requirements, keeps its session overrides and its previous user layers, and only then merges the
+new user layers. Codex publishes the two steps separately and rebuilds its configuration in
+between; here both steps are checked in order against one rebuilt snapshot and published in one
+generation. A configuration that cannot be rebuilt leaves the previous snapshot in place. A
+rebuilt configuration that cannot be merged with the thread's retained layers is rejected but
+still publishes the new MCP, plugin, and feature requirements, keeping the previous user layers;
+when the policy promotion itself is rejected, the reloaded server map is published too, so
+servers the new requirements disallow stop. A later reload starts from that published policy.
 
 A regular config write clears shared caches while loaded configurations retain their user
 layers. Standalone skill and MCP consumers still use the latest service configuration, and
 the explicitly supplied shared MCP runtime retains its host-owned lifecycle and global
 protocol controls. The per-thread registry supplies model tools and hooks. New local MCP
 features in this refresh are limited to the wiring already supported by that registry,
-including the tool-list notification and tool approval controls. Executor transports, OAuth,
-and EMA lifecycle have separate implementation work.
+including the tool-list notification and tool approval controls, executor-routed servers, and
+stored OAuth credentials. The EMA lifecycle is not ported.
 
 Plugin invalidation rebuilds hooks and MCP from the loaded configuration. A user-configuration
 reload reads the user layers explicitly. Marketplace add and remove refresh shared caches, and
 an upgrade refreshes loaded sources when it updates an installed root. Refresh retries up to
-four times when a newer generation wins publication. A failed or exhausted reload retains the
-last published configuration until another reload is requested.
+four times when a newer generation wins publication. A reload that cannot rebuild its
+configuration, or that exhausts its attempts, retains the last published configuration until
+another reload is requested; a rejected merge publishes policy as described above.
 
 Codex schedules MCP prewarm after publishing its session configuration. The local registry
 publishes configuration and server registrations in one generation and reuses its existing

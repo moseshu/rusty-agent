@@ -7,7 +7,10 @@ use ra_coding::{
     skills::HostSkillsService,
     thread_hooks::CodingThreadHooks,
 };
-use ra_config::{ConfigLoadOptions, LoaderOverrides, NoopThreadConfigLoader};
+use ra_config::{
+    ConfigLayerEntry, ConfigLayerSource, ConfigLoadOptions, Feature, LoaderOverrides,
+    NoopThreadConfigLoader, OAuthCredentialsStoreMode,
+};
 use ra_core::session::SessionId;
 use ra_paths::AbsolutePathBuf;
 use ra_protocol::server::{ThreadProductRuntime, protocol::ConfigBatchWriteParams};
@@ -50,7 +53,9 @@ impl Fixture {
     ) -> Self {
         let home = tempfile::tempdir().unwrap();
         std::fs::write(home.path().join("config.toml"), initial).unwrap();
-        let overrides = LoaderOverrides::without_managed_config_for_tests();
+        let mut overrides = LoaderOverrides::without_managed_config_for_tests();
+        overrides.system_requirements_path = Some(home.path().join("requirements.toml"));
+        overrides.managed_config_path = Some(home.path().join("managed.toml"));
         let builder = ConfigBuilder::default()
             .codex_home(home.path().to_path_buf())
             .loader_overrides(overrides.clone())
@@ -91,6 +96,9 @@ impl Fixture {
     }
     async fn reload(&self) {
         reload_user_config(&self.plugins).await;
+    }
+    async fn runtime_config(&self) -> ra_coding::plugins::PluginRuntimeConfig {
+        self.hooks.runtime_config_for_test().await.unwrap()
     }
     async fn end(&self) {
         self.hooks
@@ -238,6 +246,176 @@ async fn failed_reload_keeps_handlers_and_later_reload_recovers() {
             .len(),
         1
     );
+    fixture.hooks.close().await;
+}
+
+#[tokio::test]
+async fn reload_updates_the_oauth_store_for_the_loaded_thread() {
+    let fixture = Fixture::with_initial(
+        vec![],
+        Arc::new(NoopThreadConfigLoader),
+        "mcp_oauth_credentials_store = 'file'",
+    )
+    .await;
+    assert_eq!(
+        fixture
+            .runtime_config()
+            .await
+            .mcp_oauth_credentials_store_mode,
+        OAuthCredentialsStoreMode::File
+    );
+
+    fixture.write("mcp_oauth_credentials_store = 'keyring'");
+    fixture.reload().await;
+    assert_eq!(
+        fixture
+            .runtime_config()
+            .await
+            .mcp_oauth_credentials_store_mode,
+        OAuthCredentialsStoreMode::Keyring
+    );
+    fixture.hooks.close().await;
+}
+
+#[tokio::test]
+async fn reload_resolves_mcp_settings_from_retained_session_layers() {
+    let session_flags = |store: &str, enabled: bool| {
+        ConfigLayerEntry::new(
+            ConfigLayerSource::SessionFlags,
+            toml::from_str(&format!(
+                "mcp_oauth_credentials_store = '{store}'\n[mcp_servers.local]\nenabled = {enabled}"
+            ))
+            .unwrap(),
+        )
+    };
+    let loader = Arc::new(ChangingLayers(Mutex::new(vec![session_flags(
+        "file", false,
+    )])));
+    let fixture = Fixture::with_initial(
+        vec![],
+        loader.clone(),
+        "[mcp_servers.local]\ncommand = 'true'",
+    )
+    .await;
+    *loader.0.lock().unwrap() = vec![session_flags("keyring", true)];
+
+    for promote_policy in [false, true] {
+        if promote_policy {
+            std::fs::write(
+                fixture.home.path().join("requirements.toml"),
+                "[features]\nmcp_tool_list_changed = true\n",
+            )
+            .unwrap();
+        }
+        fixture.reload().await;
+        let config = fixture.runtime_config().await;
+        assert_eq!(
+            config.config_layer_stack.effective_config()["mcp_oauth_credentials_store"].as_str(),
+            Some("file")
+        );
+        assert_eq!(
+            config.mcp_oauth_credentials_store_mode,
+            OAuthCredentialsStoreMode::File
+        );
+        assert!(!config.mcp_servers.get()["local"].enabled);
+        assert_eq!(
+            config.features.enabled(Feature::McpToolListChanged),
+            promote_policy
+        );
+    }
+    fixture.hooks.close().await;
+}
+
+#[tokio::test]
+async fn changed_requirements_promote_managed_layers_and_preserve_session_overrides() {
+    let fixture = Fixture::new(vec![(
+        "plugins.session@test.enabled".into(),
+        toml::Value::Boolean(false),
+    )])
+    .await;
+    let before = fixture.runtime_config().await;
+    assert!(before.plugins.allows_plugin("sample@test"));
+    assert!(!before.features.enabled(Feature::McpToolListChanged));
+
+    std::fs::write(
+        fixture.home.path().join("managed.toml"),
+        "[features]\nmcp_tool_list_changed = true\n[plugins._default]\nenabled = false\n",
+    )
+    .unwrap();
+    std::fs::write(
+        fixture.home.path().join("requirements.toml"),
+        "[features]\ntool_call_mcp_elicitation = false\n[plugins.\"sample@test\".mcp_servers]\n",
+    )
+    .unwrap();
+    fixture.reload().await;
+    let config = fixture.runtime_config().await;
+    assert_eq!(config.mcp_servers.get(), before.mcp_servers.get());
+    assert!(config.features.enabled(Feature::McpToolListChanged));
+    assert!(!config.features.enabled(Feature::ToolCallMcpElicitation));
+    assert!(!config.plugins.allows_plugin("sample@test"));
+    assert_eq!(
+        config.config_layer_stack.effective_config()["plugins"]["session@test"]["enabled"]
+            .as_bool(),
+        Some(false)
+    );
+    assert!(config.config_layer_stack.requirements().plugins.is_some());
+    fixture.hooks.close().await;
+}
+
+#[tokio::test]
+async fn rejected_promotion_still_publishes_current_mcp_policy() {
+    let project = tempfile::tempdir().unwrap();
+    let loader = Arc::new(ChangingLayers(Mutex::new(vec![ConfigLayerEntry::new(
+        ConfigLayerSource::Project {
+            dot_codex_folder: absolute(project.path()),
+        },
+        toml::from_str("[plugins.\"sample@test\"]\nenabled = false").unwrap(),
+    )])));
+    let fixture = Fixture::with_initial(
+        vec![],
+        loader.clone(),
+        "[mcp_servers.local]\ncommand = 'true'\n[plugins.\"sample@test\"]\nenabled = 'invalid'",
+    )
+    .await;
+    let before = fixture.runtime_config().await;
+    assert!(before.mcp_servers.get()["local"].enabled);
+    assert_eq!(before.plugins.plugins["sample@test"].enabled, Some(false));
+    assert!(before.config_layer_stack.requirements().plugins.is_none());
+
+    // The old project layer covered the old user's invalid value. The rebuilt config
+    // is valid, but promotion tests the new project layers with the retained user layer.
+    loader.0.lock().unwrap().clear();
+    fixture
+        .write("[mcp_servers.local]\ncommand = 'true'\n[plugins.\"sample@test\"]\nenabled = true");
+    std::fs::write(
+        fixture.home.path().join("requirements.toml"),
+        "[mcp_servers]\n[features]\nmcp_tool_list_changed = true\n[plugins.\"sample@test\".mcp_servers]\n",
+    )
+    .unwrap();
+    fixture.reload().await;
+    let config = fixture.runtime_config().await;
+    assert_eq!(config.plugins.plugins["sample@test"].enabled, Some(false));
+    assert_eq!(
+        config.config_layer_stack.effective_user_config(),
+        before.config_layer_stack.effective_user_config()
+    );
+    assert!(!config.mcp_servers.get()["local"].enabled);
+    let requirements = config.config_layer_stack.requirements();
+    assert!(requirements.mcp_servers.is_some());
+    assert!(requirements.plugins.is_some());
+    assert!(requirements.feature_requirements.is_some());
+    assert!(config.features.enabled(Feature::McpToolListChanged));
+
+    fixture.reload().await;
+    let config = fixture.runtime_config().await;
+    // A later valid reload can apply the new user settings under the published policy.
+    assert_eq!(
+        config.config_layer_stack.effective_user_config().unwrap()["plugins"]["sample@test"]
+            ["enabled"]
+            .as_bool(),
+        Some(true)
+    );
+    assert!(!config.mcp_servers.get()["local"].enabled);
     fixture.hooks.close().await;
 }
 #[tokio::test]
