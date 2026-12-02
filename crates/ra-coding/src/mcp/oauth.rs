@@ -24,15 +24,27 @@
 //! - The source prepares and persists credentials around each RMCP client operation. The native
 //!   client owns operations here, so the refresh owner runs as transport hooks around each HTTP
 //!   request (see `connection.rs`); refreshes still complete in owned tasks.
+//! - Interactive login never offers a Client ID Metadata Document: the source's document is hosted
+//!   by its vendor and this client hosts none (see `client_registration.rs`). Dynamic
+//!   registration presents this product's name.
+//! - A successful login invalidates the runtimes kept by the plugin services rather than every
+//!   thread of a thread manager (see `login_target.rs`).
+//! - Before each model step the source rebuilds its runtime when an authentication-failed
+//!   server's stored credentials changed. Here such a server reconnects in place, since its
+//!   connection factory rereads the store (see `CodingMcpRuntime::get_tools`).
 
 mod auth_status;
 mod callback;
 mod client_credentials;
+mod client_registration;
 mod connection;
 mod credential_store;
 mod discovery;
 mod http_client;
 mod issuer_binding;
+mod login;
+mod login_support;
+mod login_target;
 mod persistor;
 mod refresh_lock;
 mod resolved_store;
@@ -90,12 +102,24 @@ pub use self::auth_status::determine_streamable_http_auth_status;
 pub use self::auth_status::determine_streamable_http_auth_status_from_credentials;
 pub use self::auth_status::discover_streamable_http_oauth;
 pub use self::callback::McpOAuthCallbackMode;
+pub use self::callback::resolve_mcp_oauth_callback_url;
+pub use self::client_registration::McpOAuthClientRegistration;
 pub(crate) use self::connection::{
     OAuthConnectionFactory, OAuthConnectionPolicy, SharedOAuthConnectionFactory,
 };
 pub use self::discovery::discover_authorization_metadata;
 pub use self::http_client::StreamableHttpRedirectMode;
 pub(crate) use self::http_client::build_default_headers;
+pub use self::login::{
+    OAuthProviderError, OauthLoginHandle, perform_oauth_login, perform_oauth_login_return_url,
+    perform_oauth_login_silent, perform_oauth_login_with_callback_input,
+};
+pub use self::login_support::{
+    McpOAuthLoginConfig, McpOAuthLoginSupport, McpOAuthScopesSource, ResolvedMcpOAuthScopes,
+    discover_supported_scopes, oauth_login_support, resolve_oauth_callback, resolve_oauth_scopes,
+    should_retry_without_scopes,
+};
+pub(crate) use self::login_target::{OAuthLoginInvalidation, OAuthLoginSettings, OAuthLoginTarget};
 pub(crate) use self::refresh_lock::RefreshCredentialLock;
 pub(crate) use self::resolved_store::ResolvedOAuthCredentialStore;
 pub(crate) use self::resolved_store::resolve_oauth_tokens_from_store_policy;
@@ -1335,7 +1359,9 @@ pub mod test_api {
     }
     pub use super::auth_status::test_api::*;
     pub use super::callback::test_api::*;
+    pub use super::connection::test_api::*;
     pub use super::http_client::test_api::*;
+    pub use super::login::test_api::*;
     pub use super::runtime::test_api::*;
     pub use super::status::test_api::*;
 }

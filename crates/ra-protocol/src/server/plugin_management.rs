@@ -59,6 +59,19 @@ pub trait PluginManagement: Send + Sync + 'static {
 
     /// Receives invalidations; notification acknowledges a state change, not runtime readiness.
     fn subscribe(&self) -> watch::Receiver<u64>;
+
+    /// Prepares an interactive MCP OAuth login against the global configuration, as Codex's
+    /// `mcpServer/oauth/login` does when it names no thread. The contract of the returned
+    /// completion is that of [`McpRuntimeControl::start_oauth_login`](super::McpRuntimeControl).
+    /// Products without this capability keep the default, and the server then uses its installed
+    /// MCP runtime.
+    async fn start_mcp_oauth_login(
+        &self,
+        params: &super::protocol::McpServerOauthLoginParams,
+    ) -> Option<Result<super::McpOAuthLoginStart, JsonRpcErrorObject>> {
+        let _ = params;
+        None
+    }
 }
 #[derive(Default)]
 pub(crate) struct PluginControlSlot(RwLock<Option<Arc<dyn PluginManagement>>>);

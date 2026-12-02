@@ -5231,6 +5231,7 @@ dependencies = [
  "tar",
  "tempfile",
  "thiserror 2.0.19",
+ "tiny_http",
  "tokio",
  "tokio-util",
  "toml 0.9.12+spec-1.1.0",
@@ -5239,7 +5240,9 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-bash",
  "url",
+ "urlencoding",
  "uuid",
+ "webbrowser",
  "windows-sys 0.61.2",
  "zip",
 ]

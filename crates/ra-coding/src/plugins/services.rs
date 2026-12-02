@@ -311,6 +311,8 @@ pub struct PluginServices {
     pub plugins: Arc<PluginsManager>,
     pub skills: Arc<HostSkillsService>,
     changes: watch::Sender<u64>,
+    // Bound standalone MCP runtimes also reconcile on this, without a capability change.
+    mcp_runtime_changes: watch::Sender<u64>,
     thread_changes: watch::Sender<ThreadConfigGeneration>,
     // Direct callers receive the same serialization as app-server's global config queue.
     pub(super) writes: Mutex<()>,
@@ -318,6 +320,10 @@ pub struct PluginServices {
     thread_reloads: std::sync::Mutex<Vec<Weak<ThreadConfigRefresh>>>,
     pub(super) installed_plugin_sync: Option<InstalledPluginSync>,
     pub(crate) api_key_model_discovery: ApiKeyModelDiscovery,
+    // The executor environments shared by these services' threads and global MCP OAuth logins.
+    executor_environments: tokio::sync::OnceCell<Arc<ra_executor::EnvironmentManager>>,
+    // The host startup configuration the shared executor environments are built from.
+    executor_environment_source: RwLock<Option<Arc<crate::config::ConfigBuilder>>>,
 }
 impl PluginServices {
     pub fn new(config_manager: PluginConfigManager, skills: Arc<HostSkillsService>) -> Arc<Self> {
@@ -348,11 +354,14 @@ impl PluginServices {
             plugins,
             skills,
             changes: watch::channel(0).0,
+            mcp_runtime_changes: watch::channel(0).0,
             thread_changes: watch::channel(ThreadConfigGeneration::default()).0,
             writes: Mutex::new(()),
             thread_reloads: std::sync::Mutex::new(Vec::new()),
             installed_plugin_sync,
             api_key_model_discovery: ApiKeyModelDiscovery::default(),
+            executor_environments: tokio::sync::OnceCell::new(),
+            executor_environment_source: RwLock::new(None),
         })
     }
     pub fn subscribe(&self) -> watch::Receiver<u64> {
@@ -372,6 +381,90 @@ impl PluginServices {
         self.thread_changes.send_modify(|generation| {
             generation.sources = generation.sources.wrapping_add(1);
         });
+    }
+
+    /// Binds the installed thread factory's final startup configuration. A manager already
+    /// built for this host remains shared for the lifetime of these services.
+    pub(crate) fn set_executor_environment_source(
+        &self,
+        builder: Option<&crate::config::ConfigBuilder>,
+    ) {
+        *self
+            .executor_environment_source
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = builder.cloned().map(Arc::new);
+    }
+
+    /// The executor environment manager shared by these services' threads and global MCP OAuth
+    /// logins, as Codex's threads and app server share its process-wide manager. It is built
+    /// once, from the registered startup configuration exactly as a thread builds its own
+    /// (executable paths, network routing and `environments.toml` selection), whichever entry
+    /// point asks first. An uninstalled factory may supply its thread configuration as a
+    /// fallback. Without either source, login uses the plugin configuration with this executable.
+    /// A failed preparation can be retried. Recreating the services picks up changes to
+    /// `environments.toml`.
+    pub(crate) async fn executor_environments(
+        &self,
+        thread_source: Option<&crate::config::ConfigBuilder>,
+    ) -> anyhow::Result<Arc<ra_executor::EnvironmentManager>> {
+        self.executor_environments
+            .get_or_try_init(|| async {
+                let source = self
+                    .executor_environment_source
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                if let Some(builder) = source.as_deref().or(thread_source) {
+                    let config = builder.clone().build().await?;
+                    return crate::thread_environments::ThreadExecutorHooks::prepare_manager(
+                        &config,
+                        builder.ignores_user_config(),
+                    )
+                    .await;
+                }
+                let config = self.config_manager.load_non_project_config().await?;
+                let prepared = self.config_manager.prepare_environment_manager().await?;
+                let runtime_paths = std::env::current_exe()
+                    .ok()
+                    .and_then(|exe| ra_executor::ExecServerRuntimeOptions::new(exe, None).ok());
+                Ok(Arc::new(prepared.build(
+                    runtime_paths,
+                    config.http_client_factory.clone(),
+                )?))
+            })
+            .await
+            .cloned()
+    }
+
+    /// The shared executor environment manager, if it has been built.
+    #[cfg(feature = "test-api")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn executor_environments_for_test(&self) -> Option<Arc<ra_executor::EnvironmentManager>> {
+        self.executor_environments.get().cloned()
+    }
+
+    /// Refreshes every MCP runtime these services keep reconciled, as the source invalidates its
+    /// threads' MCP runtimes after an OAuth login. Configuration, plugin caches and capability
+    /// subscribers are untouched; rebuilt registrations reread stored credentials.
+    pub(crate) fn invalidate_mcp_runtimes(&self) {
+        self.thread_changes.send_modify(|generation| {
+            generation.mcp = generation.mcp.wrapping_add(1);
+        });
+        self.mcp_runtime_changes
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
+    }
+
+    /// What a successful MCP OAuth login invalidates; holds the services weakly.
+    pub(crate) fn oauth_login_invalidation(
+        self: &Arc<Self>,
+    ) -> crate::mcp::oauth::OAuthLoginInvalidation {
+        let services = Arc::downgrade(self);
+        Arc::new(move || {
+            if let Some(services) = services.upgrade() {
+                services.invalidate_mcp_runtimes();
+            }
+        })
     }
 
     /// Refreshes shared caches and standalone consumers.
@@ -784,6 +877,7 @@ impl PluginServices {
         self: &Arc<Self>,
         consumer: &Arc<T>,
         cwd: AbsolutePathBuf,
+        mut extra_changes: Option<watch::Receiver<u64>>,
         apply: F,
     ) -> ConsumerBinding
     where
@@ -798,6 +892,9 @@ impl PluginServices {
         let task = tokio::spawn(async move {
             loop {
                 let generation = *changes.borrow_and_update();
+                if let Some(extra) = &mut extra_changes {
+                    extra.borrow_and_update();
+                }
                 let (Some(services), Some(consumer)) = (services.upgrade(), consumer.upgrade())
                 else {
                     break;
@@ -819,7 +916,16 @@ impl PluginServices {
                 };
                 drop(services);
                 publish.send_replace(Some(outcome));
-                if changes.changed().await.is_err() {
+                let next = match &mut extra_changes {
+                    Some(extra) => {
+                        tokio::select! {
+                            result = changes.changed() => result,
+                            result = extra.changed() => result,
+                        }
+                    }
+                    None => changes.changed().await,
+                };
+                if next.is_err() {
                     break;
                 }
             }
@@ -835,27 +941,34 @@ impl PluginServices {
         cwd: AbsolutePathBuf,
     ) -> ConsumerBinding {
         let user_file = self.config_manager.user_config_path().ok();
-        self.bind_consumer(runtime, cwd, move |runtime, snapshot| {
-            let mut plan = super::runtime_config::runtime_mcp_servers(
-                &snapshot.config,
-                &snapshot.mcp_catalog,
-                user_file.as_ref(),
-                runtime.elicitation_owner.as_ref(),
-                runtime.remote_mcp.as_deref(),
-            );
-            async move {
-                let unavailable = std::mem::take(&mut plan.unavailable);
-                let error = runtime
-                    .replace_mcp_servers_with(plan, |publish| {
-                        publish();
-                        true
-                    })
-                    .await
-                    .err()
-                    .map(|error| error.to_string());
-                (unavailable, error)
-            }
-        })
+        runtime.set_oauth_login_invalidation(self.oauth_login_invalidation());
+        let mcp_runtime_changes = Some(self.mcp_runtime_changes.subscribe());
+        self.bind_consumer(
+            runtime,
+            cwd,
+            mcp_runtime_changes,
+            move |runtime, snapshot| {
+                let mut plan = super::runtime_config::runtime_mcp_servers(
+                    &snapshot.config,
+                    &snapshot.mcp_catalog,
+                    user_file.as_ref(),
+                    runtime.elicitation_owner.as_ref(),
+                    runtime.remote_mcp.as_deref(),
+                );
+                async move {
+                    let unavailable = std::mem::take(&mut plan.unavailable);
+                    let error = runtime
+                        .replace_mcp_servers_with(plan, |publish| {
+                            publish();
+                            true
+                        })
+                        .await
+                        .err()
+                        .map(|error| error.to_string());
+                    (unavailable, error)
+                }
+            },
+        )
     }
 
     /// Keeps `runtime` on the effective hook configuration, as the source refreshes loaded hook
@@ -865,7 +978,7 @@ impl PluginServices {
         runtime: &Arc<crate::hooks::ProductHookRuntime>,
         cwd: AbsolutePathBuf,
     ) -> ConsumerBinding {
-        self.bind_consumer(runtime, cwd, |runtime, snapshot| {
+        self.bind_consumer(runtime, cwd, None, |runtime, snapshot| {
             runtime.refresh(snapshot.hooks_config());
             async { (Vec::new(), None) }
         })

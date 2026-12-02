@@ -186,7 +186,9 @@ startup_timeout_sec = 1
     assert_eq!(listed["data"][0]["authStatus"], "unknown");
 }
 
-async fn server_with_bound_mcp(home: &HooksHome) -> (Server, ra_coding::plugins::ConsumerBinding) {
+pub(super) async fn server_with_bound_mcp(
+    home: &HooksHome,
+) -> (Server, ra_coding::plugins::ConsumerBinding) {
     let (app, services) = app_with_plugins_and_source(home, home.config_builder(), None).await;
     let runtime = ra_coding::mcp::CodingMcpRuntime::new(Vec::new(), Default::default()).unwrap();
     let binding = services.bind_mcp_runtime(

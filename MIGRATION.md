@@ -2644,3 +2644,61 @@ The callback receives a same-origin exchange when a headers helper is configured
 The transport waits for a successful credential write before sending a refreshed token. Explicit
 credentials take precedence and skip the callback. The native client runs preparation inside each
 request's deadline. The refresh and its write-back finish in an owned task.
+
+### MCP OAuth login
+
+The app server adds Codex's `mcpServer/oauth/login` request and `mcpServer/oauthLogin/completed`
+notification. A login is resolved against the effective server of the thread named by `threadId`.
+Without one, as in Codex, the product's plugin management reloads the global (non-project)
+configuration and resolves the server there; a host without plugin management uses its installed
+MCP runtime instead. A server routed to an executor environment is reached through the executor
+environment manager the plugin services share with their threads. The response carries the authorization URL and a
+`loginId`; requests for the same server name run in order (Codex's `McpOauth` scope). The login
+binds a loopback callback (`mcp_oauth_callback_port` / `mcp_oauth_callback_url`, per-server
+`oauth.callback_port` / `oauth.callback_url`), uses PKCE, validates authorization endpoints and the
+RFC 9207 issuer before the token exchange, and saves the credentials under the credential name of
+the server's environment. Scopes come from the request, then the configuration, then discovery.
+Discovery, registration and token requests at the resource origin use the server's headers helper.
+Servers disabled by managed requirements are refused before a helper runs. When the completion
+notification reports success, the credentials have been saved and the MCP runtimes kept by the
+plugin services (loaded threads and bound host runtimes) have been signalled to rebuild, as Codex
+invalidates its runtimes before notifying; their reconnection with the new credentials may finish
+after the notification. Configuration, plugin caches and `skills/changed` subscribers are not
+touched. A host runtime without plugin services reconnects when the host asks.
+
+As in Codex, before each model call a server whose startup failed for authentication is started
+again when its stored credentials have changed since that attempt, for example after a login in
+another process, and the call waits for that startup so the server's tools are available. The
+server reconnects in place with the store in which the new credentials were found. As in Codex, a
+connection that used the file store under `auto` policy, or found no credentials, follows the
+store policy again and can move to the keyring; a connection that used the keyring only rereads
+the keyring. The check only reads the store; the store switch and the reconnect happen together,
+and only for the same failed attempt.
+
+Threads built with plugin services share one executor environment manager with global MCP OAuth
+logins, following Codex's process-wide manager. Installing the thread factory binds its final
+product configuration, including `codex_self_exe`, `codex_linux_sandbox_exe`, and network routing.
+The first thread or login that needs the manager builds it from that configuration. A failed
+preparation can be retried by the next caller. Recreating the plugin services picks up edits to
+`environments.toml`. `ThreadFactory::on_install` is called by `AppServer::with_thread_factory` and
+has a default implementation for existing factories.
+
+A pre-registered `oauth.client_id` (with optional `client_secret`) is used as in Codex. Otherwise
+the client registers dynamically (DCR) as `Rusty Agent`. Codex prefers its own hosted Client ID
+Metadata Document (CIMD) where an authorization server supports it; this product hosts no such
+document, so `clientRegistration: "auto"` uses DCR only when discovered authorization metadata
+advertises a registration endpoint. It does not use the default `/register` endpoint assumed for
+servers that publish no metadata, which Codex would try; an explicit `"dcr"` request still does. A
+server that supports only CIMD fails with an error naming CIMD, and `clientRegistration: "cimd"`
+always fails, also for a server with a pre-registered `oauth.client_id`, which Codex would use
+instead. Enterprise-managed (EMA) servers cannot log in.
+
+`ra_protocol::server::McpRuntimeControl` gains `start_oauth_login`, whose default refuses the
+request, and `McpOAuthLoginStart`. `ra_protocol::server::PluginManagement` gains
+`start_mcp_oauth_login`, whose default leaves a global login to the installed runtime. `ra_mcp::client::http::McpHttpParams::oauth_exchange` (feature
+`oauth`) exposes the headers-helper exchange outside a connection. `PluginRuntimeConfig` gains the
+public fields `mcp_oauth_callback_port` and `mcp_oauth_callback_url`; struct literals must set
+them, normally by building the value with `Config::plugin_runtime_config()`. This is a
+source-breaking change for code that builds the struct literally; the public-api gate does not
+cover `ra-coding`. `ra_coding::mcp::oauth` gains Codex's login entry points (`perform_oauth_login`, `_silent`,
+`_return_url`, `_with_callback_input`) with an explicit product home, and its login helpers.

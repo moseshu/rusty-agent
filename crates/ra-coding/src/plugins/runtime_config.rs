@@ -38,6 +38,10 @@ pub struct PluginRuntimeConfig {
     pub http_client_factory: HttpClientFactory,
     /// Where MCP OAuth credentials are stored and read.
     pub mcp_oauth_credentials_store_mode: ra_config::OAuthCredentialsStoreMode,
+    /// The fixed port of the MCP OAuth login callback listener; an ephemeral port when unset.
+    pub mcp_oauth_callback_port: Option<u16>,
+    /// The MCP OAuth redirect URL to register instead of the local loopback callback.
+    pub mcp_oauth_callback_url: Option<String>,
 }
 impl PluginRuntimeConfig {
     /// Derives the plugin-facing runtime from validated layers, including managed feature pins.
@@ -121,6 +125,8 @@ impl PluginRuntimeConfig {
                     cfg.mcp_oauth_credentials_store.unwrap_or_default(),
                     env!("CARGO_PKG_VERSION"),
                 ),
+            mcp_oauth_callback_port: cfg.mcp_oauth_callback_port,
+            mcp_oauth_callback_url: cfg.mcp_oauth_callback_url,
         })
     }
     #[must_use]
@@ -297,6 +303,17 @@ pub(crate) fn constrain_mcp_servers(
 }
 
 /// Resolves local connections and their approval persistence from the same layered snapshot.
+/// The keyring backend of MCP OAuth credentials, selected by `secret_auth_storage`.
+pub(crate) fn auth_keyring_backend_kind(
+    config: &PluginRuntimeConfig,
+) -> ra_config::AuthKeyringBackendKind {
+    if config.features.enabled(Feature::SecretAuthStorage) {
+        ra_config::AuthKeyringBackendKind::Secrets
+    } else {
+        ra_config::AuthKeyringBackendKind::Direct
+    }
+}
+
 pub(crate) fn runtime_mcp_servers(
     config: &PluginRuntimeConfig,
     catalog: &ra_mcp::ResolvedMcpCatalog,
@@ -304,11 +321,7 @@ pub(crate) fn runtime_mcp_servers(
     owner: Option<&Arc<crate::mcp::ElicitationOwner>>,
     remote_mcp: Option<&ra_executor::EnvironmentManager>,
 ) -> crate::mcp::RuntimeMcpPlan {
-    let keyring_backend_kind = if config.features.enabled(Feature::SecretAuthStorage) {
-        ra_config::AuthKeyringBackendKind::Secrets
-    } else {
-        ra_config::AuthKeyringBackendKind::Direct
-    };
+    let keyring_backend_kind = auth_keyring_backend_kind(config);
     let oauth = crate::mcp::oauth::OAuthConnectionPolicy {
         home: config.home.to_path_buf(),
         store_mode: config.mcp_oauth_credentials_store_mode,
@@ -347,5 +360,6 @@ pub(crate) fn runtime_mcp_servers(
         keyring_backend_kind,
         &config.http_client_factory,
         remote_mcp,
+        &crate::mcp::oauth::OAuthLoginSettings::for_config(config),
     )
 }

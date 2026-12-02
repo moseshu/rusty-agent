@@ -582,6 +582,63 @@ impl MessageProcessor {
                     Err(error) => self.outgoing.send_error(request_id, error).await,
                 }
             }
+            ClientRequest::McpServerOauthLogin { params, .. } => {
+                // Codex resolves a login without a thread from the global configuration; the
+                // product's plugin management does that, and the installed runtime is the fallback.
+                let global = match (params.thread_id(), self.plugins.get()) {
+                    (None, Ok(plugins)) => plugins.start_mcp_oauth_login(&params).await,
+                    _ => None,
+                };
+                let started = if let Some(started) = global {
+                    started
+                } else {
+                    let control = match params.thread_id() {
+                        Some(thread_id) => self.thread_mcp_runtime(thread_id),
+                        None => self.mcp.get(),
+                    };
+                    match control {
+                        Ok(control) => control.start_oauth_login(&params).await,
+                        Err(error) => Err(error),
+                    }
+                };
+                match started {
+                    Ok(started) => {
+                        let (authorization_url, completion) = started.into_parts();
+                        let login_id = uuid::Uuid::now_v7().to_string();
+                        let notification =
+                            super::protocol::McpServerOauthLoginCompletedNotification {
+                                name: params.name().to_owned(),
+                                thread_id: params.thread_id().map(ToOwned::to_owned),
+                                login_id: Some(login_id.clone()),
+                                success: false,
+                                error: None,
+                            };
+                        let outgoing = Arc::clone(&self.outgoing);
+                        // Codex's login task outlives the request: the completion has already
+                        // invalidated the runtimes when it resolves, so the notification follows.
+                        tokio::spawn(async move {
+                            let mut notification = notification;
+                            match completion.await {
+                                Ok(()) => notification.success = true,
+                                Err(error) => notification.error = Some(error),
+                            }
+                            outgoing
+                                .send_server_notification(super::outgoing::ServerNotification::new(
+                                    "mcpServer/oauthLogin/completed",
+                                    serde_json::to_value(notification)
+                                        .unwrap_or(serde_json::Value::Null),
+                                ))
+                                .await;
+                        });
+                        let response = super::protocol::McpServerOauthLoginResponse {
+                            authorization_url,
+                            login_id: Some(login_id),
+                        };
+                        self.send_response(request_id, response).await;
+                    }
+                    Err(error) => self.outgoing.send_error(request_id, error).await,
+                }
+            }
             ClientRequest::SkillsList { .. }
             | ClientRequest::SkillsExtraRootsSet { .. }
             | ClientRequest::HooksList { .. }

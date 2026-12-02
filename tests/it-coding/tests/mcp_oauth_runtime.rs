@@ -577,6 +577,232 @@ async fn missing_credentials_report_that_login_is_required() {
     running.runtime.shutdown().await.unwrap();
 }
 
+/// The source's recovery after a login in another process: a server that failed authentication
+/// starts again with the newly stored credentials before the next model call resolves its tools,
+/// while unchanged credentials are not retried at every call.
+#[tokio::test]
+async fn credentials_stored_by_another_process_recover_before_the_next_model_call() {
+    let home = TempHome::new();
+    let server = OAuthServer::start("other-process-token", Refresh::Reject).await;
+    write_config(home.path(), &server.url(), false);
+    let running = start(home.path()).await;
+    assert_eq!(
+        settled(&running.runtime).await.runtime_status(),
+        Some(Status::AuthenticationRequired)
+    );
+    let initializations = || {
+        server
+            .mcp_authorizations()
+            .iter()
+            .filter(|(_, rpc, _)| rpc.as_deref() == Some("initialize"))
+            .count()
+    };
+    let tool_names = || async {
+        let agent = ra_core::agent::AgentSpec::builder()
+            .id(ra_core::agent::AgentId::new("probe"))
+            .name("probe")
+            .build()
+            .unwrap();
+        let run = ra_core::context::RunContext::new(ra_core::state::RunId::new("probe"), &agent);
+        ra_core::tool::ToolResolver::get_tools(running.runtime.as_ref(), &run, &Default::default())
+            .await
+            .unwrap()
+            .iter()
+            .map(|tool| tool.schema().name().to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    assert!(!tool_names().await.iter().any(|name| name.ends_with("echo")));
+    assert_eq!(initializations(), 1, "nothing changed in the store");
+
+    save(
+        home.path(),
+        &tokens(
+            &server.url(),
+            "other-process-token",
+            Some(now_millis() + 3_600_000),
+        ),
+    )
+    .await;
+    let names = tool_names().await;
+    assert!(names.iter().any(|name| name.ends_with("echo")), "{names:?}");
+    assert_eq!(
+        settled(&running.runtime).await.runtime_status(),
+        Some(Status::Connected)
+    );
+    assert_eq!(initializations(), 2);
+    assert!(
+        server
+            .mcp_authorizations()
+            .iter()
+            .any(|(_, rpc, authorization)| {
+                rpc.as_deref() == Some("initialize")
+                    && authorization.as_deref() == Some("Bearer other-process-token")
+            })
+    );
+
+    // The recovered connection is kept at later calls.
+    tool_names().await;
+    assert_eq!(initializations(), 2);
+    running.runtime.shutdown().await.unwrap();
+}
+
+/// A failed connection pinned the file store; another process then logs in through the keyring
+/// and removes the file entry. Recovery detects the keyring credentials by store policy and
+/// re-pins that store, so the reconnect reads what was detected instead of the stale file, as
+/// the source's rebuilt registration does.
+#[test]
+fn recovery_reconnects_with_the_store_holding_the_new_credentials() {
+    use ra_coding::mcp::oauth::test_api;
+    use ra_keyring_store::tests::MockKeyringStore;
+
+    let home = TempHome::new();
+    let url = "https://mcp.example.test/mcp";
+    let keyring = MockKeyringStore::default();
+    let credentials = test_api::ConnectionCredentials::new(
+        home.path(),
+        SERVER,
+        url,
+        OAuthCredentialsStoreMode::Auto,
+        AuthKeyringBackendKind::Direct,
+    );
+    let rejected = tokens(url, "rejected-token", Some(now_millis() + 3_600_000));
+    test_api::save_oauth_tokens_to_file(home.path(), &rejected).unwrap();
+    let access_token = |tokens: Option<StoredOAuthTokens>| {
+        tokens.map(|tokens| tokens.token_response.0.access_token().secret().clone())
+    };
+    assert_eq!(
+        access_token(credentials.attempt(&keyring).unwrap()).as_deref(),
+        Some("rejected-token")
+    );
+    assert!(!credentials.recover(&keyring), "nothing changed yet");
+
+    let login = tokens(url, "keyring-token", Some(now_millis() + 3_600_000));
+    test_api::save_oauth_tokens_with_keyring(
+        home.path(),
+        &keyring,
+        AuthKeyringBackendKind::Direct,
+        SERVER,
+        &login,
+    )
+    .unwrap();
+    let key = test_api::compute_store_key(SERVER, url).unwrap();
+    assert!(test_api::delete_oauth_tokens_from_file(home.path(), &key).unwrap());
+    // Without recovery the pinned file store has nothing to offer.
+    assert_eq!(credentials.attempt(&keyring).unwrap(), None);
+
+    assert!(credentials.recover(&keyring));
+    assert_eq!(
+        access_token(credentials.attempt(&keyring).unwrap()).as_deref(),
+        Some("keyring-token")
+    );
+    assert!(
+        !credentials.recover(&keyring),
+        "the reconnect read the new credentials"
+    );
+}
+
+/// As the source's snapshot `reload` does, a connection that chose the keyring rereads only the
+/// keyring: a stale file entry is not mistaken for a new login when the keyring is emptied or
+/// becomes unavailable.
+#[test]
+fn recovery_keeps_a_keyring_connection_on_the_keyring() {
+    use keyring::Error as KeyringError;
+    use ra_coding::mcp::oauth::test_api;
+    use ra_keyring_store::tests::MockKeyringStore;
+
+    let url = "https://mcp.example.test/mcp";
+    let key = test_api::compute_store_key(SERVER, url).unwrap();
+    for unavailable in [false, true] {
+        let home = TempHome::new();
+        let keyring = MockKeyringStore::default();
+        let credentials = test_api::ConnectionCredentials::new(
+            home.path(),
+            SERVER,
+            url,
+            OAuthCredentialsStoreMode::Auto,
+            AuthKeyringBackendKind::Direct,
+        );
+        let rejected = tokens(url, "rejected-token", Some(now_millis() + 3_600_000));
+        test_api::save_oauth_tokens_with_keyring(
+            home.path(),
+            &keyring,
+            AuthKeyringBackendKind::Direct,
+            SERVER,
+            &rejected,
+        )
+        .unwrap();
+        assert!(credentials.attempt(&keyring).unwrap().is_some());
+
+        if unavailable {
+            keyring.set_error(&key, KeyringError::Invalid("error".into(), "load".into()));
+        } else {
+            test_api::delete_oauth_tokens_from_keyring_and_file(
+                home.path(),
+                &keyring,
+                OAuthCredentialsStoreMode::Keyring,
+                AuthKeyringBackendKind::Direct,
+                SERVER,
+                url,
+            )
+            .unwrap();
+        }
+        let stale = tokens(url, "stale-file-token", Some(now_millis() + 3_600_000));
+        test_api::save_oauth_tokens_to_file(home.path(), &stale).unwrap();
+        assert!(
+            credentials.detect(&keyring).is_none(),
+            "unavailable keyring: {unavailable}"
+        );
+    }
+}
+
+/// Detection only reads the store. A recovery found for one failed attempt is not applied once
+/// a later attempt has run, so it cannot redirect that attempt's successor.
+#[test]
+fn recovery_is_applied_only_to_the_attempt_it_was_found_for() {
+    use ra_coding::mcp::oauth::test_api;
+    use ra_keyring_store::tests::MockKeyringStore;
+
+    let home = TempHome::new();
+    let url = "https://mcp.example.test/mcp";
+    let keyring = MockKeyringStore::default();
+    let credentials = test_api::ConnectionCredentials::new(
+        home.path(),
+        SERVER,
+        url,
+        OAuthCredentialsStoreMode::Auto,
+        AuthKeyringBackendKind::Direct,
+    );
+    let rejected = tokens(url, "rejected-token", Some(now_millis() + 3_600_000));
+    test_api::save_oauth_tokens_to_file(home.path(), &rejected).unwrap();
+    credentials.attempt(&keyring).unwrap();
+    let login = tokens(url, "keyring-token", Some(now_millis() + 3_600_000));
+    test_api::save_oauth_tokens_with_keyring(
+        home.path(),
+        &keyring,
+        AuthKeyringBackendKind::Direct,
+        SERVER,
+        &login,
+    )
+    .unwrap();
+
+    let recovery = credentials.detect(&keyring).expect("the keyring changed");
+    // Detecting changed nothing: the pinned file is still read.
+    let access_token = |tokens: Option<StoredOAuthTokens>| {
+        tokens.map(|tokens| tokens.token_response.0.access_token().secret().clone())
+    };
+    assert_eq!(
+        access_token(credentials.attempt(&keyring).unwrap()).as_deref(),
+        Some("rejected-token")
+    );
+    // That attempt superseded the one the recovery was found for.
+    assert!(!credentials.apply(&recovery));
+    assert_eq!(
+        access_token(credentials.attempt(&keyring).unwrap()).as_deref(),
+        Some("rejected-token")
+    );
+}
+
 #[tokio::test]
 async fn transient_refresh_failure_before_expiry_is_retryable() {
     let home = TempHome::new();

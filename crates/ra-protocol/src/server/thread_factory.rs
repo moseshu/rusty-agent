@@ -391,6 +391,9 @@ pub(crate) struct PreparedParts {
 /// Prepares the threads the server loads (see the module's documentation).
 #[async_trait]
 pub trait ThreadFactory: Send + Sync + 'static {
+    /// Binds the factory's final configuration to its shared host services when installed.
+    fn on_install(&self) {}
+
     /// An optional shared host MCP control port, installed alongside the factory.
     fn mcp_runtime(&self) -> Option<Arc<dyn super::McpRuntimeControl>> {
         None

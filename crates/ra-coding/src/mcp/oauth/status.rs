@@ -87,6 +87,26 @@ impl AuthStatusProbe {
         }
     }
 
+    /// The HTTP route of discovery, or why the server has none.
+    pub(crate) fn http_client(&self) -> std::result::Result<Arc<dyn HttpClient>, String> {
+        self.http_client.clone()
+    }
+
+    /// Where the server's credentials are stored.
+    pub(crate) const fn store_mode(&self) -> OAuthCredentialsStoreMode {
+        self.store_mode
+    }
+
+    /// The keyring backend of the server's credentials.
+    pub(crate) const fn keyring_backend_kind(&self) -> AuthKeyringBackendKind {
+        self.keyring_backend_kind
+    }
+
+    /// The redirect policy of the server's OAuth requests.
+    pub(crate) const fn redirect_mode(&self) -> StreamableHttpRedirectMode {
+        self.redirect_mode
+    }
+
     /// An invalidated HTTP probe cannot establish the current authentication state.
     pub(crate) fn invalidated_status(&self, enabled: bool) -> McpAuthStatus {
         if enabled

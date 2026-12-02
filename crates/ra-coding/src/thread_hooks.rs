@@ -150,6 +150,24 @@ impl CodingThreadHooks {
         })
     }
 
+    /// As Codex's threads share its process-wide environment manager, threads of one set of
+    /// plugin services share theirs with each other and with global MCP OAuth logins, built from
+    /// the host's startup configuration. Without plugin services a thread prepares its own.
+    async fn executor_manager(
+        config: &Config,
+        builder: &ConfigBuilder,
+        plugins: Option<&Arc<crate::plugins::PluginServices>>,
+    ) -> anyhow::Result<Arc<ra_executor::EnvironmentManager>> {
+        if let Some(plugins) = plugins {
+            return plugins.executor_environments(Some(builder)).await;
+        }
+        crate::thread_environments::ThreadExecutorHooks::prepare_manager(
+            config,
+            builder.ignores_user_config(),
+        )
+        .await
+    }
+
     pub(crate) async fn build_refreshing(
         config: Config,
         builder: ConfigBuilder,
@@ -168,18 +186,14 @@ impl CodingThreadHooks {
         };
         use ra_protocol::server::{InternalSessionSource, SessionSource};
 
-        let manager = crate::thread_environments::ThreadExecutorHooks::prepare_manager(
-            &config,
-            builder.ignores_user_config(),
-        )
-        .await?;
+        let plugins = host.plugin_services().cloned();
+        let manager = Self::executor_manager(&config, &builder, plugins.as_ref()).await?;
         let environments = policy.and_then(|(policy, _)| policy.environments());
         crate::thread_environments::validate_selection(
             environments,
             host.workspace_root(),
             &manager,
         )?;
-        let plugins = host.plugin_services().cloned();
         let isolated = matches!(
             policy.map(|(_, source)| source),
             Some(SessionSource::Internal(InternalSessionSource::Guardian))
@@ -234,6 +248,7 @@ impl CodingThreadHooks {
                     executor_mcp.as_ref(),
                 )
                 .await?;
+                mcp.set_oauth_login_invalidation(plugins.oauth_login_invalidation());
                 *host = host.clone().with_mcp_runtime(Arc::clone(&mcp));
                 Some(mcp)
             }

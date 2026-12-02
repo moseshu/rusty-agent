@@ -10,6 +10,9 @@ mod selected_local_mcp;
 #[path = "refresh/mcp_auth_status.rs"]
 mod mcp_auth_status;
 
+#[path = "refresh/mcp_oauth_login.rs"]
+mod mcp_oauth_login;
+
 #[path = "refresh/executor_readiness.rs"]
 pub(super) mod executor_readiness;
 
@@ -38,10 +41,42 @@ pub(super) async fn server_with_plugins_and_source(
     (Server::run(app, home.store.clone()), services)
 }
 
+/// The public constructor a test's thread factory goes through.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum FactoryEntry {
+    /// `CodingThreadFactory::new(..).with_product_config(builder)`.
+    WithProductConfig,
+    /// `CodingThreadFactory::from_product_config(.., builder)`.
+    FromProductConfig,
+    /// `CodingThreadFactory::new(..).with_product_config(old).with_product_config(builder)`.
+    ReplacedWithProductConfig,
+    /// `CodingThreadFactory::from_product_config(.., old).with_product_config(builder)`.
+    ReplacedFromProductConfig,
+}
+
 pub(super) async fn app_with_plugins_and_source(
     home: &HooksHome,
     builder: ConfigBuilder,
     source: Option<Arc<dyn ra_coding::plugins::InstalledPluginSource>>,
+) -> (AppServer, Arc<PluginServices>) {
+    app_with_plugins_and_factory(home, builder, source, FactoryEntry::WithProductConfig).await
+}
+
+pub(super) async fn server_with_plugins_and_factory(
+    home: &HooksHome,
+    builder: ConfigBuilder,
+    entry: FactoryEntry,
+) -> (Server, Arc<PluginServices>) {
+    let (app, services) = app_with_plugins_and_factory(home, builder, None, entry).await;
+    let app = app.with_plugin_management(services.protocol_adapter());
+    (Server::run(app, home.store.clone()), services)
+}
+
+async fn app_with_plugins_and_factory(
+    home: &HooksHome,
+    builder: ConfigBuilder,
+    source: Option<Arc<dyn ra_coding::plugins::InstalledPluginSource>>,
+    entry: FactoryEntry,
 ) -> (AppServer, Arc<PluginServices>) {
     let root = home.workspace.path().canonicalize().unwrap();
     let product_home = home.home.path().canonicalize().unwrap();
@@ -75,8 +110,24 @@ pub(super) async fn app_with_plugins_and_source(
     )
     .unwrap()
     .with_rules_home(home.home.path());
-    let factory = CodingThreadFactory::new(host, Arc::new(Resolver(home.script.clone())), settings)
-        .with_product_config(builder);
+    let factory = match entry {
+        FactoryEntry::WithProductConfig => {
+            CodingThreadFactory::new(host, Arc::new(Resolver(home.script.clone())), settings)
+                .with_product_config(builder)
+        }
+        FactoryEntry::FromProductConfig => {
+            CodingThreadFactory::from_product_config(host, settings, builder)
+        }
+        FactoryEntry::ReplacedWithProductConfig => {
+            CodingThreadFactory::new(host, Arc::new(Resolver(home.script.clone())), settings)
+                .with_product_config(home.config_builder())
+                .with_product_config(builder)
+        }
+        FactoryEntry::ReplacedFromProductConfig => {
+            CodingThreadFactory::from_product_config(host, settings, home.config_builder())
+                .with_product_config(builder)
+        }
+    };
     let app = AppServer::new(&root)
         .unwrap()
         .with_thread_store(home.store.clone())

@@ -106,6 +106,7 @@ mod user_input_requests;
 pub use self::approvals::ReviewDecision;
 pub use self::background_terminals::{BackgroundTerminalInfo, ThreadBackgroundTerminals};
 pub use self::gateway_oauth::GatewayOAuth;
+pub use self::mcp::McpOAuthLoginStart;
 pub use self::mcp::McpRuntimeControl;
 mod plugin_management;
 pub use self::permission_requests::ThreadServerRequests;
@@ -390,6 +391,7 @@ impl AppServer {
     /// Without one, those methods answer that they are not supported.
     #[must_use]
     pub fn with_thread_factory(self, factory: Arc<dyn ThreadFactory>) -> Self {
+        factory.on_install();
         if let Some(control) = factory.mcp_runtime() {
             self.processor.mcp.set(control);
         }

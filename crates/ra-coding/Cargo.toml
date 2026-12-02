@@ -67,6 +67,9 @@ toml = { workspace = true, features = ["preserve_order"] }
 toml_edit = { workspace = true }
 semver = { workspace = true }
 sha2 = { workspace = true }
+tiny_http = { workspace = true }
+urlencoding = { workspace = true }
+webbrowser = { workspace = true }
 percent-encoding = { workspace = true }
 serde_yaml = { workspace = true }
 async-trait = { workspace = true }

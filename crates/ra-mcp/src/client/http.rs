@@ -365,6 +365,19 @@ impl McpHttpParams {
         self
     }
 
+    /// Returns the same-origin OAuth exchange a connection would pass to its
+    /// [`with_oauth`](Self::with_oauth) callback, for OAuth requests made outside a connection
+    /// such as an interactive login. It is `None` without a headers helper. The exchange keeps
+    /// its own helper header cache and never invokes the OAuth callback.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the configured URL, headers or HTTP client cannot be built.
+    #[cfg(feature = "oauth")]
+    pub fn oauth_exchange(&self) -> Result<Option<McpHttpOAuthExchange>> {
+        Ok(transport::HttpClient::new(self)?.oauth_exchange())
+    }
+
     #[cfg(feature = "oauth")]
     fn has_explicit_authorization(&self) -> bool {
         self.bearer_token_env_var.is_some()

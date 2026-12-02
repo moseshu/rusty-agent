@@ -140,6 +140,7 @@ pub async fn determine_streamable_http_auth_status(
             discovery_timeout,
             has_configured_headers,
             redirect_mode,
+            None,
         )
         .await,
     )
@@ -281,6 +282,29 @@ pub async fn discover_streamable_http_oauth(
     discovery_timeout: OAuthDiscoveryTimeout,
     redirect_mode: StreamableHttpRedirectMode,
 ) -> Result<Option<StreamableHttpOAuthDiscovery>> {
+    discover_streamable_http_oauth_with_helper(
+        url,
+        http_headers,
+        env_http_headers,
+        http_client,
+        discovery_timeout,
+        redirect_mode,
+        None,
+    )
+    .await
+}
+
+/// Discovery whose same-origin requests can run through the server's headers helper, as the
+/// source's helper-decorated HTTP client does for an interactive login.
+pub(super) async fn discover_streamable_http_oauth_with_helper(
+    url: &str,
+    http_headers: Option<HashMap<String, String>>,
+    env_http_headers: Option<HashMap<String, String>>,
+    http_client: Arc<dyn HttpClient>,
+    discovery_timeout: OAuthDiscoveryTimeout,
+    redirect_mode: StreamableHttpRedirectMode,
+    helper_exchange: Option<ra_mcp::client::http::McpHttpOAuthExchange>,
+) -> Result<Option<StreamableHttpOAuthDiscovery>> {
     let has_configured_headers = has_configured_headers(&http_headers, &env_http_headers);
     let default_headers = build_default_headers(http_headers, env_http_headers)?;
     discover_streamable_http_oauth_with_headers_and_http_client(
@@ -290,6 +314,7 @@ pub async fn discover_streamable_http_oauth(
         discovery_timeout,
         has_configured_headers,
         redirect_mode,
+        helper_exchange,
     )
     .await
 }
@@ -301,6 +326,7 @@ async fn discover_streamable_http_oauth_with_headers_and_http_client(
     discovery_timeout: OAuthDiscoveryTimeout,
     has_configured_headers: bool,
     redirect_mode: StreamableHttpRedirectMode,
+    helper_exchange: Option<ra_mcp::client::http::McpHttpOAuthExchange>,
 ) -> Result<Option<StreamableHttpOAuthDiscovery>> {
     let oauth_http_client = match discovery_timeout {
         OAuthDiscoveryTimeout::Requested => OAuthHttpClientAdapter::new_with_redirect_mode(
@@ -321,6 +347,7 @@ async fn discover_streamable_http_oauth_with_headers_and_http_client(
             )?
         }
     };
+    let oauth_http_client = oauth_http_client.with_helper_exchange(helper_exchange);
     let mut authorization_manager =
         AuthorizationManager::new_with_oauth_http_client(url, Arc::new(oauth_http_client)).await?;
     authorization_manager.set_allow_missing_issuer(true);

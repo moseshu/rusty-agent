@@ -15,7 +15,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
-use std::sync::OnceLock;
 use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -30,6 +29,7 @@ use ra_config::McpServerOAuthConfig;
 use ra_config::OAuthCredentialsStoreMode;
 use ra_executor::HttpClient;
 use ra_keyring_store::DefaultKeyringStore;
+use ra_keyring_store::KeyringStore;
 use ra_mcp::client::http::McpHttpAuthFailure;
 use ra_mcp::client::http::McpHttpOAuthHooks;
 use ra_mcp::client::http::{McpHttpOAuthConnection, McpHttpOAuthExchange};
@@ -38,6 +38,7 @@ use rmcp::transport::auth::AuthorizationManager;
 use tracing::warn;
 
 use super::ResolvedOAuthCredentialStore;
+use super::StoredOAuthCredentialSnapshot;
 use super::StoredOAuthTokens;
 use super::client_credentials::OAuthClientCredentials;
 use super::credential_store::OAuthCredentialStore;
@@ -49,6 +50,7 @@ use super::persistor::install_tokens_in_manager;
 use super::persistor::{OAuthPersistor, REFRESH_REQUEST_TIMEOUT};
 use super::resolved_store::ResolvedOAuthTokens;
 use super::resolved_store::resolve_oauth_tokens_from_store_policy;
+use super::resolved_store::try_resolve_oauth_tokens_from_store_policy;
 use super::runtime::McpOAuthRefreshMode;
 use super::runtime::OAuthRuntime;
 
@@ -66,9 +68,25 @@ pub(crate) struct OAuthConnectionFactory {
     oauth_config: Option<McpServerOAuthConfig>,
     store_mode: OAuthCredentialsStoreMode,
     keyring_backend_kind: AuthKeyringBackendKind,
-    pinned_store: OnceLock<ResolvedOAuthCredentialStore>,
+    pinned_store: StdMutex<Option<ResolvedOAuthCredentialStore>>,
     runtime: StdMutex<Option<OAuthRuntime>>,
     uses_stored_credentials: AtomicBool,
+    /// The normalized credentials the latest connection attempt read.
+    attempted_credentials: StdMutex<Option<Attempt>>,
+}
+
+/// What one connection attempt read from the credential store.
+#[derive(Clone)]
+struct Attempt {
+    /// Counts attempts, so a recovery found for one attempt is not applied to a later one.
+    generation: u64,
+    credentials: Option<Box<StoredOAuthTokens>>,
+}
+
+/// Changed credentials found for a server's failed attempt, not yet applied.
+pub(crate) struct RecoveredCredentials {
+    store: ResolvedOAuthCredentialStore,
+    attempt: u64,
 }
 
 /// Inputs shared by every OAuth-capable server of one product registry.
@@ -107,9 +125,10 @@ impl OAuthConnectionFactory {
             oauth_config,
             store_mode: policy.store_mode,
             keyring_backend_kind: policy.keyring_backend_kind,
-            pinned_store: OnceLock::new(),
+            pinned_store: StdMutex::new(None),
             runtime: StdMutex::new(None),
             uses_stored_credentials: AtomicBool::new(false),
+            attempted_credentials: StdMutex::new(None),
         }
     }
 
@@ -125,6 +144,109 @@ impl OAuthConnectionFactory {
 
     pub(crate) fn uses_stored_credentials(&self) -> bool {
         self.uses_stored_credentials.load(Ordering::Acquire)
+    }
+
+    /// Port of the source's `oauth_credentials_changed` for a server that failed
+    /// authentication: the store now holding credentials other than those its latest connection
+    /// attempt read, for example after another process logged in. A store that cannot be read, or
+    /// holds nothing, reports no change. This only reads the store and may block; the caller
+    /// applies the result with [`Self::apply_recovered_credentials`].
+    ///
+    /// The store is chosen as the source's snapshot `reload` does: a connection that used the
+    /// file under `Auto` store policy, or found no credentials, follows store policy again, so it
+    /// can move to the keyring; any other connection rereads the store it pinned.
+    pub(crate) fn detect_recovered_credentials(&self) -> Option<RecoveredCredentials> {
+        self.detect_recovered_credentials_in(&DefaultKeyringStore)
+    }
+
+    fn detect_recovered_credentials_in<K: KeyringStore + Clone + 'static>(
+        &self,
+        keyring_store: &K,
+    ) -> Option<RecoveredCredentials> {
+        let attempt = self
+            .attempted_credentials
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
+        let pinned = *self
+            .pinned_store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let current = match pinned {
+            Some(store)
+                if store != ResolvedOAuthCredentialStore::file()
+                    || self.store_mode != OAuthCredentialsStoreMode::Auto =>
+            {
+                store
+                    .try_load(&self.home, keyring_store, &self.server_name, &self.url)
+                    .map(|tokens| tokens.map(|tokens| ResolvedOAuthTokens { tokens, store }))
+            }
+            _ => try_resolve_oauth_tokens_from_store_policy(
+                &self.home,
+                keyring_store,
+                &self.server_name,
+                &self.url,
+                self.store_mode,
+                self.keyring_backend_kind,
+            ),
+        };
+        match current {
+            Ok(Some(current)) => {
+                let store = current.store;
+                let current = StoredOAuthCredentialSnapshot::new(current.tokens, store);
+                (attempt.credentials.as_deref() != Some(current.credentials())).then_some(
+                    RecoveredCredentials {
+                        store,
+                        attempt: attempt.generation,
+                    },
+                )
+            }
+            Ok(None) => None,
+            Err(error) if super::oauth_store_is_contended(&error) => None,
+            Err(_) => {
+                warn!(server = %self.server_name, "failed to read stored MCP OAuth credentials");
+                None
+            }
+        }
+    }
+
+    /// Pins the store of recovered credentials when no later connection attempt has run since
+    /// they were found, so the reconnect reads them, as the source's rebuilt registration pins
+    /// the store its fresh snapshot came from. Returns whether it applied.
+    pub(crate) fn apply_recovered_credentials(&self, recovered: &RecoveredCredentials) -> bool {
+        let attempt = self
+            .attempted_credentials
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if attempt.as_ref().map(|attempt| attempt.generation) != Some(recovered.attempt) {
+            return false;
+        }
+        *self
+            .pinned_store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(recovered.store);
+        true
+    }
+
+    /// Records what a connection attempt read, normalized as stored-credential snapshots are.
+    fn record_attempt(&self, resolved: Option<&ResolvedOAuthTokens>) {
+        let mut attempt = self
+            .attempted_credentials
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let generation = attempt
+            .as_ref()
+            .map_or(0, |attempt| attempt.generation.wrapping_add(1));
+        *attempt = Some(Attempt {
+            generation,
+            credentials: resolved.map(|resolved| {
+                Box::new(
+                    StoredOAuthCredentialSnapshot::new(resolved.tokens.clone(), resolved.store)
+                        .credentials()
+                        .clone(),
+                )
+            }),
+        });
     }
 
     /// Prepares one connection's authorization, mapping failures to safe framework errors.
@@ -156,6 +278,7 @@ impl OAuthConnectionFactory {
         let resolved = tokio::task::spawn_blocking(move || factory.load())
             .await
             .map_err(|error| anyhow!("OAuth credential loading task failed: {error}"))??;
+        self.record_attempt(resolved.as_ref());
         let Some(ResolvedOAuthTokens {
             tokens: initial_tokens,
             store,
@@ -192,21 +315,27 @@ impl OAuthConnectionFactory {
     }
 
     fn load(&self) -> Result<Option<ResolvedOAuthTokens>> {
-        if let Some(store) = self.pinned_store.get().copied() {
+        self.load_in(&DefaultKeyringStore)
+    }
+
+    fn load_in<K: KeyringStore + Clone + 'static>(
+        &self,
+        keyring_store: &K,
+    ) -> Result<Option<ResolvedOAuthTokens>> {
+        let mut pinned = self
+            .pinned_store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(store) = *pinned {
             // Rebuilds reread the source selected during first construction. Only initial
             // construction below evaluates configured store policy.
             return store
-                .load(
-                    &self.home,
-                    &DefaultKeyringStore,
-                    &self.server_name,
-                    &self.url,
-                )
+                .load(&self.home, keyring_store, &self.server_name, &self.url)
                 .map(|tokens| tokens.map(|tokens| ResolvedOAuthTokens { tokens, store }));
         }
         match resolve_oauth_tokens_from_store_policy(
             &self.home,
-            &DefaultKeyringStore,
+            keyring_store,
             &self.server_name,
             &self.url,
             self.store_mode,
@@ -215,10 +344,8 @@ impl OAuthConnectionFactory {
             Ok(tokens) => {
                 if let Some(resolved) = tokens.as_ref() {
                     // Retries and session recovery rebuild this transport. Pin the first concrete
-                    // source so Auto is not reevaluated mid-client.
-                    self.pinned_store.set(resolved.store).map_err(|_| {
-                        anyhow!("OAuth credential store pinned concurrently for an MCP server")
-                    })?;
+                    // source so Auto is not reevaluated mid-client; the lock serializes pinning.
+                    *pinned = Some(resolved.store);
                 }
                 Ok(tokens)
             }
@@ -393,5 +520,90 @@ impl std::fmt::Debug for OAuthConnectionFactory {
             .field("store_mode", &self.store_mode)
             .field("refresh_mode", &self.refresh_mode)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "test-api")]
+pub(super) mod test_api {
+    #![allow(
+        missing_docs,
+        clippy::missing_errors_doc,
+        reason = "Test-only access to stored-credential recovery."
+    )]
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use ra_config::AuthKeyringBackendKind;
+    use ra_config::OAuthCredentialsStoreMode;
+    use ra_keyring_store::KeyringStore;
+
+    use super::OAuthConnectionFactory;
+    use super::OAuthConnectionPolicy;
+    use super::StoredOAuthTokens;
+
+    /// One server's stored-credential connection policy, driven with an injected keyring.
+    pub struct ConnectionCredentials(OAuthConnectionFactory);
+
+    /// Changed credentials found by a recovery check.
+    pub struct Recovery(super::RecoveredCredentials);
+
+    impl ConnectionCredentials {
+        #[must_use]
+        pub fn new(
+            home: &Path,
+            server_name: &str,
+            url: &str,
+            store_mode: OAuthCredentialsStoreMode,
+            keyring_backend_kind: AuthKeyringBackendKind,
+        ) -> Self {
+            Self(OAuthConnectionFactory::new(
+                &OAuthConnectionPolicy {
+                    home: home.to_path_buf(),
+                    store_mode,
+                    keyring_backend_kind,
+                    refresh_mode: super::McpOAuthRefreshMode::Legacy,
+                },
+                server_name.to_owned(),
+                url.to_owned(),
+                http::HeaderMap::new(),
+                false,
+                Arc::new(ra_executor::RouteAwareHttpClient::new(
+                    ra_http::HttpClientFactory::new(ra_http::OutboundProxyPolicy::ReqwestDefault),
+                )),
+                super::StreamableHttpRedirectMode::Legacy,
+                None,
+            ))
+        }
+
+        /// Reads credentials as a connection attempt does, pinning and recording what it read.
+        pub fn attempt<K: KeyringStore + Clone + 'static>(
+            &self,
+            keyring_store: &K,
+        ) -> anyhow::Result<Option<StoredOAuthTokens>> {
+            let resolved = self.0.load_in(keyring_store)?;
+            self.0.record_attempt(resolved.as_ref());
+            Ok(resolved.map(|resolved| resolved.tokens))
+        }
+
+        /// The per-step recovery check, without applying it.
+        pub fn detect<K: KeyringStore + Clone + 'static>(
+            &self,
+            keyring_store: &K,
+        ) -> Option<Recovery> {
+            self.0
+                .detect_recovered_credentials_in(keyring_store)
+                .map(Recovery)
+        }
+
+        /// Applies a detection as recovery does under the registry lock.
+        pub fn apply(&self, recovery: &Recovery) -> bool {
+            self.0.apply_recovered_credentials(&recovery.0)
+        }
+
+        /// Detects and applies, as one recovery step.
+        pub fn recover<K: KeyringStore + Clone + 'static>(&self, keyring_store: &K) -> bool {
+            self.detect(keyring_store)
+                .is_some_and(|recovery| self.apply(&recovery))
+        }
     }
 }

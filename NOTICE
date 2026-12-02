@@ -811,7 +811,14 @@ An optional final license column overrides the default Apache-2.0 source license
 | `crates/ra-coding/src/mcp/oauth/client_credentials.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/oauth_client_credentials.rs |
 | `crates/ra-coding/src/mcp/oauth/connection.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/rmcp_client.rs (OAuth transport recipe and `create_oauth_transport_and_runtime`); codex-rs/rmcp-client/src/startup_error.rs (authentication classification) |
 | `crates/ra-coding/src/mcp/oauth/credential_store.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/oauth/credential_store.rs |
-| `crates/ra-coding/src/mcp/oauth/issuer_binding.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/oauth/issuer_binding.rs (refresh-token issuer binding) |
+| `crates/ra-coding/src/mcp/oauth/issuer_binding.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/oauth/issuer_binding.rs |
+| `crates/ra-coding/src/mcp/oauth/client_registration.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/oauth_client_registration.rs |
+| `crates/ra-coding/src/mcp/oauth/login.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/perform_oauth_login.rs |
+| `crates/ra-coding/src/mcp/oauth/login_callback_input.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/oauth_callback_input.rs |
+| `crates/ra-coding/src/mcp/oauth/login_support.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/codex-mcp/src/mcp/auth.rs (login support, callback and scope resolution) |
+| `crates/ra-coding/src/mcp/oauth/login_target.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/app-server/src/request_processors/mcp_processor.rs (`mcp_server_oauth_login_response`) |
+| `tests/it-coding/tests/mcp_oauth_login.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/{perform_oauth_login,oauth_callback_tests,oauth_callback_input_tests,oauth_client_registration_tests}.rs; codex-rs/rmcp-client/tests/mcp_2026_oauth_discovery.rs; codex-rs/codex-mcp/src/mcp/auth.rs (tests) |
+| `tests/it-protocol/tests/threads/product_hooks/refresh/mcp_oauth_login.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/app-server/tests/suite/v2/mcp_server_status.rs (OAuth login cases) |
 | `crates/ra-coding/src/mcp/oauth/persistor.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/oauth.rs::OAuthPersistor; codex-rs/rmcp-client/src/oauth/refresh_transaction.rs |
 | `crates/ra-coding/src/mcp/oauth/runtime.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/oauth/runtime.rs; codex-rs/rmcp-client/src/oauth_refresh_mode.rs |
 | `tests/it-coding/tests/mcp_oauth_refresh.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/oauth/tests/persistor_tests.rs |

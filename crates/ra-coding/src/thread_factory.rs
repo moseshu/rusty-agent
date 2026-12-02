@@ -269,6 +269,12 @@ impl CodingThreadFactory {
 
 #[async_trait]
 impl ThreadFactory for CodingThreadFactory {
+    fn on_install(&self) {
+        if let Some(services) = self.host.plugin_services() {
+            services.set_executor_environment_source(self.product_config.as_ref());
+        }
+    }
+
     fn mcp_runtime(&self) -> Option<Arc<dyn ra_protocol::server::McpRuntimeControl>> {
         self.host
             .mcp_runtime()

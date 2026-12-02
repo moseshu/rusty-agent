@@ -518,7 +518,7 @@ async fn unknown_methods_and_unfit_parameters_are_invalid_requests() {
                    `config/batchWrite`, `configRequirements/read`, \
                    `experimentalFeature/list`, `experimentalFeature/enablement/set`, \
                    `mcpServerStatus/list`, `config/mcpServer/reload`, \
-                   `mcpServer/reconnect`, `mcpServer/toggle`, \
+                   `mcpServer/reconnect`, `mcpServer/toggle`, `mcpServer/oauth/login`, \
                    `initialize`, `thread/start`, `thread/resume`, `thread/fork`, \
                    `thread/archive`, `thread/delete`, `thread/unarchive`, \
                    `thread/name/set`, `thread/metadata/update`, `thread/list`, \

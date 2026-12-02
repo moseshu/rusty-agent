@@ -28,6 +28,8 @@ use crate::{
 pub(crate) struct ThreadConfigGeneration {
     pub reload: u64,
     pub sources: u64,
+    /// Rebuilds only the MCP runtime, as after an OAuth login stores new credentials.
+    pub mcp: u64,
 }
 
 struct RefreshState {
@@ -307,8 +309,9 @@ impl ThreadConfigRefresh {
             }
             let reload = generation.reload != state.generation.reload;
             let refresh_sources = generation.sources != state.generation.sources;
+            let refresh_mcp = refresh_sources || generation.mcp != state.generation.mcp;
             let executor_changed = state.readiness.changed();
-            if state.closed || (!reload && !refresh_sources && !activate && !executor_changed) {
+            if state.closed || (!reload && !refresh_mcp && !activate && !executor_changed) {
                 return;
             }
             let config = if reload {
@@ -333,7 +336,7 @@ impl ThreadConfigRefresh {
                     &hooks.plugin_hook_sources,
                     &hooks.plugin_hook_load_warnings,
                 );
-            let refresh_mcp = reload || refresh_sources || executor_changed;
+            let refresh_mcp = reload || refresh_mcp || executor_changed;
             let readiness = self
                 .discovery
                 .as_ref()

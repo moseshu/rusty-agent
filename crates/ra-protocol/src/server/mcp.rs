@@ -8,7 +8,10 @@ use tokio::sync::broadcast;
 
 use super::{
     outgoing::{OutgoingMessageSender, ServerNotification},
-    protocol::{ListMcpServerStatusParams, ListMcpServerStatusResponse, McpServerStatus},
+    protocol::{
+        ListMcpServerStatusParams, ListMcpServerStatusResponse, McpServerOauthLoginParams,
+        McpServerStatus,
+    },
 };
 use crate::frame::JsonRpcErrorObject;
 
@@ -34,6 +37,61 @@ pub trait McpRuntimeControl: Send + Sync + 'static {
     async fn shutdown(&self);
     /// Receives live state changes. A lagged consumer can resynchronize through the snapshot.
     fn subscribe(&self) -> broadcast::Receiver<McpServerStatus>;
+    /// Prepares an interactive OAuth login for one configured server: the product half of
+    /// Codex's `mcpServer/oauth/login`. The server answers with the returned authorization URL
+    /// and sends `mcpServer/oauthLogin/completed` once the completion resolves.
+    ///
+    /// The completion stores the credentials and, on success, invalidates the MCP runtimes that
+    /// use them before it resolves, as Codex invalidates its threads' runtimes before notifying.
+    /// Hosts without interactive login keep the default, which refuses the request.
+    async fn start_oauth_login(
+        &self,
+        params: &McpServerOauthLoginParams,
+    ) -> Result<McpOAuthLoginStart, JsonRpcErrorObject> {
+        let _ = params;
+        Err(JsonRpcErrorObject::invalid_request(
+            "MCP OAuth login is not supported by this host",
+        ))
+    }
+}
+
+/// A prepared MCP OAuth login: the authorization URL and the login's pending completion.
+pub struct McpOAuthLoginStart {
+    authorization_url: String,
+    completion: BoxFuture<'static, Result<(), String>>,
+}
+
+impl McpOAuthLoginStart {
+    /// Pairs the authorization URL with a completion that resolves to the login's outcome, its
+    /// error text being what the completion notification reports.
+    #[must_use]
+    pub fn new(
+        authorization_url: impl Into<String>,
+        completion: impl std::future::Future<Output = Result<(), String>> + Send + 'static,
+    ) -> Self {
+        Self {
+            authorization_url: authorization_url.into(),
+            completion: Box::pin(completion),
+        }
+    }
+
+    /// The URL the user opens to authorize the login.
+    #[must_use]
+    pub fn authorization_url(&self) -> &str {
+        &self.authorization_url
+    }
+
+    pub(crate) fn into_parts(self) -> (String, BoxFuture<'static, Result<(), String>>) {
+        (self.authorization_url, self.completion)
+    }
+}
+
+impl std::fmt::Debug for McpOAuthLoginStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpOAuthLoginStart")
+            .field("authorization_url", &self.authorization_url)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Default)]

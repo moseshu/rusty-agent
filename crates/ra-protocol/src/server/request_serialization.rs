@@ -14,8 +14,8 @@
 //!
 //! # Differences from Codex
 //!
-//! Codex's scopes also cover thread paths, processes, file watches, fuzzy file search sessions
-//! and MCP logins; those come with the methods that use them.
+//! Codex's scopes also cover thread paths, processes, file watches and fuzzy file search
+//! sessions; those come with the methods that use them.
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::future::Future;
@@ -40,6 +40,8 @@ pub(crate) enum RequestSerializationQueueKey {
     Global(&'static str),
     /// The requests that change one thread.
     Thread { thread_id: String },
+    /// The interactive OAuth logins of one MCP server name.
+    McpOauth { server_name: String },
 }
 
 /// How a request holds its key: alone, or together with neighbouring shared reads.
@@ -63,6 +65,10 @@ impl RequestSerializationQueueKey {
             }
             ClientRequestSerializationScope::Thread { thread_id } => (
                 Self::Thread { thread_id },
+                RequestSerializationAccess::Exclusive,
+            ),
+            ClientRequestSerializationScope::McpOauth { server_name } => (
+                Self::McpOauth { server_name },
                 RequestSerializationAccess::Exclusive,
             ),
         }

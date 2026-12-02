@@ -3757,6 +3757,8 @@ impl Config {
             home: self.codex_home.clone(),
             http_client_factory: self.http_client_factory(),
             mcp_oauth_credentials_store_mode: self.mcp_oauth_credentials_store_mode,
+            mcp_oauth_callback_port: self.mcp_oauth_callback_port,
+            mcp_oauth_callback_url: self.mcp_oauth_callback_url.clone(),
         }
     }
 }

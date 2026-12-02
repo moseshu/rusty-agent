@@ -71,7 +71,12 @@ pub(crate) struct RuntimeMcpPlan {
     pub(crate) unavailable_status: BTreeMap<String, McpServerStatus>,
 }
 
-/// Builds authentication inventory from the same catalog as the connection registrations.
+/// Builds authentication inventory and login targets from the same catalog as the connection
+/// registrations.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Each input is part of the source's per-server status and login context."
+)]
 pub(crate) fn configure_auth_status(
     home: &std::path::Path,
     plan: ProductMcpServers,
@@ -80,6 +85,7 @@ pub(crate) fn configure_auth_status(
     keyring_backend_kind: ra_config::AuthKeyringBackendKind,
     http_client_factory: &ra_http::HttpClientFactory,
     remote_mcp: Option<&ra_executor::EnvironmentManager>,
+    login: &oauth::OAuthLoginSettings,
 ) -> RuntimeMcpPlan {
     let local_http_client: Arc<dyn ra_executor::HttpClient> = Arc::new(
         ra_executor::RouteAwareHttpClient::new(http_client_factory.clone()),
@@ -94,7 +100,7 @@ pub(crate) fn configure_auth_status(
         let Some(resolved) = resolved.get(name) else {
             continue;
         };
-        server.auth_status = Some(Arc::new(oauth::AuthStatusProbe::new(
+        let probe = oauth::AuthStatusProbe::new(
             home,
             name,
             resolved,
@@ -102,7 +108,16 @@ pub(crate) fn configure_auth_status(
             keyring_backend_kind,
             &local_http_client,
             remote_mcp,
+        );
+        server.oauth_login = Some(Arc::new(oauth_login_target(
+            home,
+            name,
+            resolved,
+            &probe,
+            login,
+            http_client_factory,
         )));
+        server.auth_status = Some(Arc::new(probe));
     }
     let unavailable_status = unavailable
         .iter()
@@ -125,6 +140,61 @@ pub(crate) fn configure_auth_status(
         unavailable,
         unavailable_status,
     }
+}
+
+/// One resolved server's interactive login inputs, routed as its status probe is.
+fn oauth_login_target(
+    home: &std::path::Path,
+    name: &str,
+    resolved: &ra_mcp::ResolvedMcpServer,
+    probe: &oauth::AuthStatusProbe,
+    login: &oauth::OAuthLoginSettings,
+    http_client_factory: &ra_http::HttpClientFactory,
+) -> oauth::OAuthLoginTarget {
+    oauth::OAuthLoginTarget::new(
+        home,
+        name,
+        resolved.config().clone(),
+        probe.store_mode(),
+        probe.keyring_backend_kind(),
+        probe.http_client(),
+        probe.redirect_mode(),
+        login.clone(),
+        product::login_helper_params(resolved, &login.local_process_cwd, http_client_factory),
+    )
+}
+
+/// The login inputs of `name` in a freshly loaded configuration, for a login that names no
+/// thread. Executor-routed servers reach their executor through `remote_mcp`.
+pub(crate) fn global_oauth_login_target(
+    config: &crate::plugins::PluginRuntimeConfig,
+    catalog: &ra_mcp::ResolvedMcpCatalog,
+    name: &str,
+    remote_mcp: Option<&ra_executor::EnvironmentManager>,
+) -> Option<oauth::OAuthLoginTarget> {
+    let resolved = catalog
+        .servers()
+        .find_map(|(server, resolved)| (server == name).then_some(resolved))?;
+    let local_http_client: Arc<dyn ra_executor::HttpClient> = Arc::new(
+        ra_executor::RouteAwareHttpClient::new(config.http_client_factory.clone()),
+    );
+    let probe = oauth::AuthStatusProbe::new(
+        config.home.as_path(),
+        name,
+        resolved,
+        config.mcp_oauth_credentials_store_mode,
+        crate::plugins::runtime_config::auth_keyring_backend_kind(config),
+        &local_http_client,
+        remote_mcp,
+    );
+    Some(oauth_login_target(
+        config.home.as_path(),
+        name,
+        resolved,
+        &probe,
+        &oauth::OAuthLoginSettings::for_config(config),
+        &config.http_client_factory,
+    ))
 }
 
 pub(crate) fn configure_approval_sources(
@@ -235,6 +305,7 @@ pub struct McpServerConfig {
     startup_readiness: McpStartupReadiness,
     catalog_listing: Option<CatalogListing>,
     auth_status: Option<Arc<oauth::AuthStatusProbe>>,
+    oauth_login: Option<Arc<oauth::OAuthLoginTarget>>,
     oauth: Option<OAuthReuse>,
 }
 
@@ -299,6 +370,7 @@ impl McpServerConfig {
             startup_readiness: McpStartupReadiness::Connection,
             catalog_listing: None,
             auth_status: None,
+            oauth_login: None,
             oauth: None,
         }
     }
@@ -408,6 +480,7 @@ struct BindingView {
     startup_readiness: McpStartupReadiness,
     catalog_listing: Option<CatalogListing>,
     auth_status: Option<Arc<oauth::AuthStatusProbe>>,
+    oauth_login: Option<Arc<oauth::OAuthLoginTarget>>,
 }
 impl BindingView {
     fn client(&self, client: ra_mcp::client::McpClient) -> ra_mcp::client::McpClient {
@@ -462,6 +535,8 @@ pub struct CodingMcpRuntime {
     registry: Arc<tokio::sync::Mutex<()>>,
     // Whether the host has asked for startup; replacement starts new entries only after that.
     started: std::sync::atomic::AtomicBool,
+    // Refreshes the runtimes that use stored OAuth credentials after a successful login.
+    oauth_login_invalidation: std::sync::RwLock<Option<oauth::OAuthLoginInvalidation>>,
 }
 impl CodingMcpRuntime {
     /// Creates a name-addressed product registry; duplicates fail before any connection opens.
@@ -503,7 +578,17 @@ impl CodingMcpRuntime {
             tool_catalog_cache,
             registry: Arc::new(tokio::sync::Mutex::new(())),
             started: std::sync::atomic::AtomicBool::new(false),
+            oauth_login_invalidation: std::sync::RwLock::new(None),
         }))
+    }
+
+    /// Sets what a successful OAuth login invalidates: the plugin services that keep this
+    /// runtime and the loaded threads' runtimes reconciled.
+    pub(crate) fn set_oauth_login_invalidation(&self, invalidation: oauth::OAuthLoginInvalidation) {
+        *self
+            .oauth_login_invalidation
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(invalidation);
     }
 
     fn entries(&self) -> Arc<Vec<Arc<Entry>>> {
@@ -586,6 +671,7 @@ impl CodingMcpRuntime {
                         startup_readiness: config.startup_readiness,
                         catalog_listing: config.catalog_listing,
                         auth_status: config.auth_status,
+                        oauth_login: config.oauth_login,
                     },
                 ));
                 retained.insert(Arc::as_ptr(entry).addr());
@@ -930,6 +1016,7 @@ impl Entry {
                 startup_readiness: config.startup_readiness,
                 catalog_listing: config.catalog_listing,
                 auth_status: config.auth_status,
+                oauth_login: config.oauth_login,
             }),
             identity: config.identity,
             oauth: config.oauth,
@@ -1281,6 +1368,15 @@ impl Entry {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.enabled && state.status == Status::Connected
     }
+    /// Whether the completed startup failed because the server required authentication, as
+    /// the snapshot reports it.
+    fn authentication_failed(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.enabled
+            && !state.stopped
+            && state.status == Status::Failed
+            && matches!(&state.failure, Some(("connect", error)) if startup::authentication_required(error))
+    }
     async fn cleanup(&self) -> bool {
         let retained_cleanup_failure = self
             .state
@@ -1536,6 +1632,70 @@ impl CodingMcpRuntime {
             .into_iter()
             .collect())
     }
+    /// Port of the source's per-step OAuth recovery (`updated_oauth_credentials_after_auth_failure`
+    /// with `OAuthCredentialsRecovered`): a server that failed authentication and whose stored
+    /// credentials have since changed, for example through a login in another process, starts
+    /// again before this step's tools are resolved, so they are visible to the model call.
+    ///
+    /// The source rebuilds its runtime and then waits for the recovered servers. Here the
+    /// registration is unchanged and its connection factory rereads the store at each connection.
+    /// The check only reads the store. Under the registry lock, a server whose same failed attempt
+    /// is still current is pinned to the store holding the new credentials and reconnects in
+    /// place, all in one owned task, while this call waits for that startup. The baseline is what the latest attempt read, so a server that keeps
+    /// failing with the same credentials is not retried at every step.
+    async fn recover_oauth_credentials(&self) {
+        let candidates: Vec<_> = self
+            .entries()
+            .iter()
+            .filter(|entry| entry.oauth.is_some() && entry.authentication_failed())
+            .cloned()
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        let recovered = tokio::task::spawn_blocking(move || {
+            candidates
+                .into_iter()
+                .filter_map(|entry| {
+                    let recovered = entry
+                        .oauth
+                        .as_ref()?
+                        .factory
+                        .detect_recovered_credentials()?;
+                    Some((entry, recovered))
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        if recovered.is_empty() {
+            return;
+        }
+        let registry = self.registry.clone();
+        let restarted = tokio::spawn(async move {
+            let _registry = registry.lock().await;
+            // Another step or a reload may already have replaced the failed connection.
+            join_all(
+                recovered
+                    .into_iter()
+                    .filter(|(entry, recovered)| {
+                        // Apply only to the same failed attempt; a reconnect or reload may have
+                        // replaced it meanwhile.
+                        entry.authentication_failed()
+                            && entry.oauth.as_ref().is_some_and(|oauth| {
+                                oauth.factory.apply_recovered_credentials(recovered)
+                            })
+                    })
+                    .map(|(entry, _)| run(entry, Operation::Reconnect(false))),
+            )
+            .await
+        })
+        .await;
+        if !restarted.is_ok_and(|results| results.iter().all(Result::is_ok)) {
+            tracing::warn!("failed to restart MCP servers with recovered OAuth credentials");
+        }
+    }
+
     fn bindings(&self) -> Vec<(Arc<Entry>, BindingView)> {
         self.servers
             .read()
@@ -1587,6 +1747,7 @@ impl ToolResolver for CodingMcpRuntime {
         context: &RunContext,
         reserved: &BTreeSet<String>,
     ) -> Result<Vec<Arc<dyn Tool>>> {
+        self.recover_oauth_credentials().await;
         let _ = self.get_mcp_status();
         let bindings = self.bindings();
         let resource_sources = Self::resource_sources(&bindings);
@@ -1714,6 +1875,54 @@ impl McpRuntimeControl for CodingMcpRuntime {
     }
     fn subscribe(&self) -> broadcast::Receiver<McpServerStatus> {
         self.changes.subscribe()
+    }
+    async fn start_oauth_login(
+        &self,
+        params: &ra_protocol::server::protocol::McpServerOauthLoginParams,
+    ) -> std::result::Result<ra_protocol::server::McpOAuthLoginStart, JsonRpcErrorObject> {
+        let name = params.name();
+        let (target, unavailable) = {
+            let servers = self.servers.read().unwrap_or_else(PoisonError::into_inner);
+            let target = servers
+                .entries
+                .iter()
+                .find(|entry| entry.server.name() == name)
+                .map(|entry| {
+                    entry
+                        .view
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .oauth_login
+                        .clone()
+                });
+            (target, servers.unavailable_status.contains_key(name))
+        };
+        let target = match target {
+            Some(Some(target)) => target,
+            // The source resolves the server's runtime before logging in; a server left out of
+            // the registry has none.
+            Some(None) => {
+                return Err(JsonRpcErrorObject::invalid_request(format!(
+                    "MCP server '{name}' does not support OAuth login."
+                )));
+            }
+            None if unavailable => {
+                return Err(JsonRpcErrorObject::internal_error(format!(
+                    "failed to resolve MCP server runtime: MCP server '{name}' is not available"
+                )));
+            }
+            None => {
+                return Err(JsonRpcErrorObject::invalid_request(format!(
+                    "No MCP server named '{name}' found."
+                )));
+            }
+        };
+        let invalidation = self
+            .oauth_login_invalidation
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        target.start(params, invalidation).await
     }
 }
 

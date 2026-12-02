@@ -343,3 +343,169 @@ impl McpServerToggleParams {
         }
     }
 }
+
+/// Which client registration an interactive MCP OAuth login uses when no client is
+/// pre-registered.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum McpServerOauthClientRegistration {
+    /// Let the host choose from what the authorization server advertises.
+    #[default]
+    Auto,
+    /// Require a Client ID Metadata Document.
+    Cimd,
+    /// Require Dynamic Client Registration.
+    Dcr,
+}
+
+/// Codex's `mcpServer/oauth/login` parameters.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerOauthLoginParams {
+    pub(crate) name: String,
+    #[serde(default)]
+    pub(crate) thread_id: Option<String>,
+    /// Registration strategy for this login only; omission selects automatic discovery.
+    #[serde(default)]
+    pub(crate) client_registration: Option<McpServerOauthClientRegistration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) scopes: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) timeout_secs: Option<i64>,
+}
+
+impl McpServerOauthLoginParams {
+    /// Logs in to the configured server `name`.
+    #[must_use]
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            thread_id: None,
+            client_registration: None,
+            scopes: None,
+            timeout_secs: None,
+        }
+    }
+    /// Uses a thread's effective MCP configuration.
+    #[must_use]
+    pub fn with_thread_id(mut self, id: impl Into<String>) -> Self {
+        self.thread_id = Some(id.into());
+        self
+    }
+    /// Selects the client registration for this login.
+    #[must_use]
+    pub const fn with_client_registration(
+        mut self,
+        registration: McpServerOauthClientRegistration,
+    ) -> Self {
+        self.client_registration = Some(registration);
+        self
+    }
+    /// Requests these scopes instead of the configured or discovered ones.
+    #[must_use]
+    pub fn with_scopes(mut self, scopes: Vec<String>) -> Self {
+        self.scopes = Some(scopes);
+        self
+    }
+    /// Waits this many seconds for the callback; at least one, 300 by default.
+    #[must_use]
+    pub const fn with_timeout_secs(mut self, timeout_secs: i64) -> Self {
+        self.timeout_secs = Some(timeout_secs);
+        self
+    }
+    /// The configured server name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    /// The thread whose configuration the login uses, if any.
+    #[must_use]
+    pub fn thread_id(&self) -> Option<&str> {
+        self.thread_id.as_deref()
+    }
+    /// The requested client registration; `None` selects automatic discovery.
+    #[must_use]
+    pub const fn client_registration(&self) -> Option<McpServerOauthClientRegistration> {
+        self.client_registration
+    }
+    /// The explicitly requested scopes.
+    #[must_use]
+    pub fn scopes(&self) -> Option<&[String]> {
+        self.scopes.as_deref()
+    }
+    /// The requested callback timeout in seconds.
+    #[must_use]
+    pub const fn timeout_secs(&self) -> Option<i64> {
+        self.timeout_secs
+    }
+}
+
+/// Codex's `mcpServer/oauth/login` response.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerOauthLoginResponse {
+    pub(crate) authorization_url: String,
+    /// Identifies this login attempt across the response and completion notification.
+    /// Older servers omit this field; current servers always return it.
+    #[serde(default)]
+    pub(crate) login_id: Option<String>,
+}
+
+impl McpServerOauthLoginResponse {
+    /// The URL the user opens to authorize the login.
+    #[must_use]
+    pub fn authorization_url(&self) -> &str {
+        &self.authorization_url
+    }
+    /// The login attempt's identity.
+    #[must_use]
+    pub fn login_id(&self) -> Option<&str> {
+        self.login_id.as_deref()
+    }
+}
+
+/// Codex's `mcpServer/oauthLogin/completed` notification.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerOauthLoginCompletedNotification {
+    pub(crate) name: String,
+    pub(crate) thread_id: Option<String>,
+    /// Identifies the explicit login attempt. Older servers omit this field.
+    #[serde(default)]
+    pub(crate) login_id: Option<String>,
+    pub(crate) success: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) error: Option<String>,
+}
+
+impl McpServerOauthLoginCompletedNotification {
+    /// The server the login was for.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    /// The thread named by the login request, if any.
+    #[must_use]
+    pub fn thread_id(&self) -> Option<&str> {
+        self.thread_id.as_deref()
+    }
+    /// The login attempt's identity.
+    #[must_use]
+    pub fn login_id(&self) -> Option<&str> {
+        self.login_id.as_deref()
+    }
+    /// Whether credentials were stored.
+    #[must_use]
+    pub const fn success(&self) -> bool {
+        self.success
+    }
+    /// Why the login failed.
+    #[must_use]
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+}

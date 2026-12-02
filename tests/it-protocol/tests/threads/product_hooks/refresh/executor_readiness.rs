@@ -536,9 +536,11 @@ async fn late_executor_refreshes_only_threads_that_still_select_it() {
 
     executor.ready.send_replace(true);
     wait_for_remote_probe(&server, &mut connection, &selected).await;
-    // Let every environment's public connection handshake finish before checking the other threads.
+    // Let the environment's public connection handshake finish before checking the other threads.
+    // Threads of one set of plugin services share the executor connection, as Codex's threads
+    // share its process-wide environment manager.
     timeout(Duration::from_secs(3), async {
-        while executor.calls("initialize") < 3 {
+        while executor.calls("initialize") < 1 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })

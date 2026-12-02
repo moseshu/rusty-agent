@@ -444,6 +444,37 @@ fn stored_oauth_url(server: &ResolvedMcpServer) -> Option<&str> {
     }
 }
 
+/// The parameters whose OAuth exchange runs a local server's headers helper for an interactive
+/// login, built as the server's connection builds them.
+pub(super) fn login_helper_params(
+    server: &ResolvedMcpServer,
+    local_process_cwd: &Path,
+    http_client_factory: &ra_http::HttpClientFactory,
+) -> Option<McpHttpParams> {
+    let config = server.config();
+    let McpServerTransportConfig::StreamableHttp {
+        url,
+        bearer_token_env_var,
+        http_headers,
+        env_http_headers,
+        http_headers_helper: Some(helper),
+    } = &config.transport
+    else {
+        return None;
+    };
+    config.is_local_environment().then(|| {
+        product_http_params(
+            url,
+            bearer_token_env_var.as_deref(),
+            http_headers.as_ref(),
+            env_http_headers.as_ref(),
+            Some(helper),
+            local_process_cwd,
+            http_client_factory,
+        )
+    })
+}
+
 fn product_http_params(
     url: &str,
     bearer_token_env_var: Option<&str>,

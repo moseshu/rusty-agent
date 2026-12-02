@@ -343,3 +343,119 @@ async fn executor_server_never_uses_a_local_servers_credential() {
         requests.lock().unwrap()
     );
 }
+
+/// A scripted executor counting its connections.
+async fn spawn_executor() -> (String, Requests, Arc<std::sync::atomic::AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let requests = Requests::default();
+    let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let served = requests.clone();
+    let accepted = Arc::clone(&connections);
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            accepted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tokio::spawn(serve_executor(socket, served.clone()));
+        }
+    });
+    (url, requests, connections)
+}
+
+fn write_environments(home: &std::path::Path, executor_url: &str) {
+    std::fs::write(
+        home.join("environments.toml"),
+        format!(
+            "default = 'local'\ninclude_local = true\n[[environments]]\nid = 'remote'\nurl = '{executor_url}'\n"
+        ),
+    )
+    .unwrap();
+}
+
+/// Codex resolves a login without a thread from the global configuration and reaches an
+/// executor-routed server through its process-wide environment manager. The plugin services'
+/// global login uses the manager they share with their threads: discovery travels through the
+/// executor, a second login reuses the same connection, and a later edit of `environments.toml`
+/// does not move the route away from the one loaded threads use.
+#[tokio::test]
+async fn global_login_reaches_an_executor_server_through_its_environment() {
+    use ra_protocol::server::PluginManagement as _;
+    use ra_protocol::server::protocol::McpServerOauthLoginParams;
+
+    let (executor_url, requests, connections) = spawn_executor().await;
+    let (other_url, other_requests, other_connections) = spawn_executor().await;
+    let home = TempHome::new();
+    std::fs::write(
+        home.path().join("config.toml"),
+        format!(
+            "mcp_oauth_credentials_store = \"file\"\n\
+             [mcp_servers.docs]\n\
+             url = {URL:?}\n\
+             environment_id = \"remote\"\n\
+             [mcp_servers.docs.oauth]\n\
+             client_id = \"executor-client\"\n"
+        ),
+    )
+    .unwrap();
+    write_environments(home.path(), &executor_url);
+    let absolute =
+        |path: &std::path::Path| ra_paths::AbsolutePathBuf::from_absolute_path(path).unwrap();
+    let services = ra_coding::plugins::PluginServices::new(
+        ra_coding::plugins::PluginConfigManager::new(
+            ra_executor::LOCAL_FS.clone(),
+            absolute(home.path()),
+            absolute(home.path()),
+            ra_config::ConfigLoadOptions::from(
+                ra_config::LoaderOverrides::without_managed_config_for_tests(),
+            ),
+            Arc::new(ra_config::NoopThreadConfigLoader),
+            ra_http::HttpClientFactory::new(ra_http::OutboundProxyPolicy::ReqwestDefault),
+        ),
+        Arc::new(ra_coding::skills::HostSkillsService::new(
+            absolute(home.path()),
+            false,
+        )),
+    );
+    let adapter = services.protocol_adapter();
+    let discoveries = |requests: &Requests| {
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, path, _)| path.starts_with("/.well-known/"))
+            .count()
+    };
+
+    for login in 0..2 {
+        let started = adapter
+            .start_mcp_oauth_login(&McpServerOauthLoginParams::new("docs").with_timeout_secs(1))
+            .await
+            .expect("plugin management resolves global logins")
+            .expect("the executor route is available");
+        let authorization = url::Url::parse(started.authorization_url()).unwrap();
+        assert_eq!(
+            authorization.origin(),
+            url::Url::parse(URL).unwrap().origin()
+        );
+        assert!(
+            authorization
+                .query_pairs()
+                .any(|(name, value)| name == "client_id" && value == "executor-client")
+        );
+        assert!(
+            discoveries(&requests) > 0,
+            "login {login}: discovery should travel through the executor"
+        );
+        // Later logins share the manager already prepared, not a rebuilt one.
+        write_environments(home.path(), &other_url);
+    }
+    assert_eq!(
+        connections.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "both logins share one executor connection"
+    );
+    assert_eq!(
+        other_connections.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    assert_eq!(discoveries(&other_requests), 0);
+}

@@ -445,6 +445,15 @@ pub enum ClientRequest {
         /// MCP control parameters.
         params: McpServerToggleParams,
     },
+    /// Starts an interactive OAuth login for one configured MCP server.
+    #[serde(rename = "mcpServer/oauth/login")]
+    McpServerOauthLogin {
+        /// The request identity.
+        #[serde(rename = "id")]
+        request_id: RequestId,
+        /// The server and login options.
+        params: McpServerOauthLoginParams,
+    },
     /// Opens the connection; nothing else is answered before it succeeds.
     #[serde(rename = "initialize")]
     Initialize {
@@ -740,6 +749,7 @@ impl ClientRequest {
             | Self::McpServerRefresh { request_id, .. }
             | Self::McpServerReconnect { request_id, .. }
             | Self::McpServerToggle { request_id, .. }
+            | Self::McpServerOauthLogin { request_id, .. }
             | Self::Initialize { request_id, .. }
             | Self::ThreadArchive { request_id, .. }
             | Self::ThreadDelete { request_id, .. }
@@ -800,6 +810,7 @@ impl ClientRequest {
             Self::McpServerRefresh { .. } => "config/mcpServer/reload",
             Self::McpServerReconnect { .. } => "mcpServer/reconnect",
             Self::McpServerToggle { .. } => "mcpServer/toggle",
+            Self::McpServerOauthLogin { .. } => "mcpServer/oauth/login",
             Self::Initialize { .. } => "initialize",
             Self::ThreadArchive { .. } => "thread/archive",
             Self::ThreadDelete { .. } => "thread/delete",
@@ -866,6 +877,7 @@ impl ClientRequest {
             | Self::McpServerRefresh { .. }
             | Self::McpServerReconnect { .. }
             | Self::McpServerToggle { .. }
+            | Self::McpServerOauthLogin { .. }
             | Self::Initialize { .. }
             | Self::ThreadArchive { .. }
             | Self::ThreadDelete { .. }
@@ -913,6 +925,11 @@ pub(crate) enum ClientRequestSerializationScope {
         /// The thread's protocol identity.
         thread_id: String,
     },
+    /// The interactive OAuth logins of one MCP server name.
+    McpOauth {
+        /// The configured server name.
+        server_name: String,
+    },
 }
 
 impl ClientRequest {
@@ -950,6 +967,12 @@ impl ClientRequest {
             | Self::McpServerReconnect { .. }
             | Self::McpServerToggle { .. } => {
                 return Some(ClientRequestSerializationScope::Global("mcp-registry"));
+            }
+            // Codex orders logins per server name, apart from the registry methods.
+            Self::McpServerOauthLogin { params, .. } => {
+                return Some(ClientRequestSerializationScope::McpOauth {
+                    server_name: params.name().to_owned(),
+                });
             }
             // Codex reads history alongside anything, as it reads append-only rollouts.
             Self::Initialize { .. }

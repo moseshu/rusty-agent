@@ -52,6 +52,69 @@ impl PluginManagement for PluginRequestProcessor {
     fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
         self.services.subscribe()
     }
+
+    /// Codex's global login: the target comes from the freshly loaded non-project configuration,
+    /// and success invalidates the MCP runtimes these services keep reconciled.
+    async fn start_mcp_oauth_login(
+        &self,
+        params: &wire::McpServerOauthLoginParams,
+    ) -> Option<Result<ra_protocol::server::McpOAuthLoginStart, JsonRpcErrorObject>> {
+        Some(Box::pin(self.start_mcp_oauth_login_now(params)).await)
+    }
+}
+
+impl PluginRequestProcessor {
+    /// The executor environments shared with these services' threads, built from the host's
+    /// startup configuration. A failure leaves executor-routed servers without a route, which the
+    /// login reports.
+    async fn executor_environments(&self) -> Option<Arc<ra_executor::EnvironmentManager>> {
+        match self.services.executor_environments(None).await {
+            Ok(manager) => Some(manager),
+            Err(error) => {
+                tracing::warn!(%error, "failed to prepare executor environments for MCP OAuth login");
+                None
+            }
+        }
+    }
+
+    async fn start_mcp_oauth_login_now(
+        &self,
+        params: &wire::McpServerOauthLoginParams,
+    ) -> Result<ra_protocol::server::McpOAuthLoginStart, JsonRpcErrorObject> {
+        let config = self
+            .services
+            .config_manager
+            .load_non_project_config()
+            .await
+            .map_err(|err| internal(format!("failed to reload config: {err}")))?;
+        let snapshot = self
+            .services
+            .snapshot_for_config(Arc::new(config))
+            .await
+            .map_err(|err| internal(format!("failed to reload config: {err}")))?;
+        let name = params.name();
+        let remote = snapshot
+            .mcp_catalog
+            .servers()
+            .any(|(server, resolved)| server == name && !resolved.config().is_local_environment());
+        // Codex resolves executor-routed servers through the process's environment manager; here
+        // the login shares the one these services' threads use.
+        let environments = if remote {
+            self.executor_environments().await
+        } else {
+            None
+        };
+        let target = crate::mcp::global_oauth_login_target(
+            &snapshot.config,
+            &snapshot.mcp_catalog,
+            name,
+            environments.as_deref(),
+        )
+        .ok_or_else(|| invalid(format!("No MCP server named '{name}' found.")))?;
+        target
+            .start(params, Some(self.services.oauth_login_invalidation()))
+            .await
+    }
 }
 
 impl PluginRequestProcessor {
