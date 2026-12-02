@@ -201,15 +201,23 @@ impl PluginConfigManager {
         let manager = self.clone();
         Arc::new(move || runtime.block_on(manager.load_config_layers_for_cwd(cwd.clone())))
     }
+    /// The configuration a catalog request reads, as Codex's `load_catalog_config`: the
+    /// non-project configuration without `cwds`, and otherwise the latest configuration.
+    pub(crate) async fn catalog_config(
+        &self,
+        cwds: &[AbsolutePathBuf],
+    ) -> io::Result<PluginRuntimeConfig> {
+        if cwds.is_empty() {
+            self.load_non_project_config().await
+        } else {
+            self.load_latest_config().await
+        }
+    }
     pub async fn marketplace_context(
         &self,
         cwds: Vec<AbsolutePathBuf>,
     ) -> io::Result<PluginMarketplaceContext> {
-        let catalog = if cwds.is_empty() {
-            self.load_non_project_config().await?
-        } else {
-            self.load_latest_config().await?
-        };
+        let catalog = self.catalog_config(&cwds).await?;
         let global_config = catalog.plugins_config_input();
         if cwds.is_empty() {
             return Ok(PluginMarketplaceContext {

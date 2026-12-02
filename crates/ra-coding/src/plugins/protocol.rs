@@ -12,6 +12,8 @@ use ra_protocol::{
 use serde::Serialize;
 use std::sync::Arc;
 
+mod search;
+
 pub(super) struct PluginRequestProcessor {
     services: Arc<PluginServices>,
 }
@@ -198,6 +200,9 @@ impl PluginRequestProcessor {
                         })
                         .collect(),
                 })
+            }
+            wire::PluginManagementRequest::PluginSearch(params) => {
+                json(search::plugin_search(services, params).await?)
             }
             wire::PluginManagementRequest::PluginReconcile(params) => {
                 tracing::debug!(reason = ?params.reason, "reconciling installed plugin bundles");

@@ -50,6 +50,7 @@ mod mcp_elicitation;
 mod mcp_policy;
 mod permissions;
 mod plugin_management;
+mod plugin_search;
 mod plugins;
 mod server_request;
 mod settings;
@@ -137,6 +138,9 @@ pub use self::plugin_management::{
 };
 pub use self::plugin_management::{
     PluginReconcileChangedPlugin, PluginReconcileParams, PluginReconcileResponse,
+};
+pub use self::plugin_search::{
+    PluginSearchParams, PluginSearchResponse, PluginSearchResult, PluginSearchScope,
 };
 pub use self::plugins::{PluginAuthPolicy, PluginInstallPolicy, Product};
 pub use self::streaming::*;
@@ -296,6 +300,15 @@ pub enum ClientRequest {
         request_id: RequestId,
         /// Source-compatible operation arguments.
         params: PluginListParams,
+    },
+    /// Searches the selected product's local plugin marketplaces. Experimental, as in Codex.
+    #[serde(rename = "plugin/search")]
+    PluginSearch {
+        /// Request identity.
+        #[serde(rename = "id")]
+        request_id: RequestId,
+        /// Source-compatible operation arguments.
+        params: PluginSearchParams,
     },
     /// Handles the selected product's `plugin/installed` operation.
     #[serde(rename = "plugin/installed")]
@@ -733,6 +746,7 @@ impl ClientRequest {
             | Self::MarketplaceRemove { request_id, .. }
             | Self::MarketplaceUpgrade { request_id, .. }
             | Self::PluginList { request_id, .. }
+            | Self::PluginSearch { request_id, .. }
             | Self::PluginInstalled { request_id, .. }
             | Self::PluginReconcile { request_id, .. }
             | Self::PluginRead { request_id, .. }
@@ -793,6 +807,7 @@ impl ClientRequest {
             Self::MarketplaceRemove { .. } => "marketplace/remove",
             Self::MarketplaceUpgrade { .. } => "marketplace/upgrade",
             Self::PluginList { .. } => "plugin/list",
+            Self::PluginSearch { .. } => "plugin/search",
             Self::PluginInstalled { .. } => "plugin/installed",
             Self::PluginReconcile { .. } => "plugin/reconcile",
             Self::PluginRead { .. } => "plugin/read",
@@ -909,6 +924,7 @@ impl ClientRequest {
             Self::TurnStart { params, .. } => params.experimental_reason(),
             Self::TurnSteer { params, .. } => params.experimental_reason(),
             Self::MockExperimentalMethod { .. } => Some("mock/experimentalMethod"),
+            Self::PluginSearch { .. } => Some("plugin/search"),
         }
     }
 }
@@ -959,7 +975,11 @@ impl ClientRequest {
                 return Some(ClientRequestSerializationScope::Global("config"));
             }
             // Codex runs catalog reads unserialized.
-            Self::PluginList { .. } | Self::PluginInstalled { .. } | Self::PluginReconcile { .. } | Self::PluginRead { .. } => {
+            Self::PluginList { .. }
+            | Self::PluginSearch { .. }
+            | Self::PluginInstalled { .. }
+            | Self::PluginReconcile { .. }
+            | Self::PluginRead { .. } => {
                 return None;
             }
             Self::McpServerStatusList { .. }
@@ -1366,6 +1386,9 @@ impl ClientRequest {
             Self::PluginList { params, .. } => {
                 Some(PluginManagementRequest::PluginList(params.clone()))
             }
+            Self::PluginSearch { params, .. } => {
+                Some(PluginManagementRequest::PluginSearch(params.clone()))
+            }
             Self::PluginInstalled { params, .. } => {
                 Some(PluginManagementRequest::PluginInstalled(params.clone()))
             }
@@ -1425,6 +1448,8 @@ pub enum PluginManagementRequest {
     MarketplaceUpgrade(MarketplaceUpgradeParams),
     /// `plugin/list`.
     PluginList(PluginListParams),
+    /// `plugin/search`.
+    PluginSearch(PluginSearchParams),
     /// `plugin/installed`.
     PluginInstalled(PluginInstalledParams),
     /// `plugin/reconcile`.

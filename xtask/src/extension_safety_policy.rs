@@ -202,6 +202,12 @@ const EXHAUSTIVE_ALLOWED: &[(&str, &str)] = &[
         "crates/ra-mcp/src/registration_catalog.rs",
         "McpServerConflictAction",
     ),
+    // Codex @ e58bf8f5 app-server-protocol/src/protocol/v2/plugin_search.rs: the search scope
+    // keeps the source's three variants.
+    (
+        "crates/ra-protocol/src/server/protocol/plugin_search.rs",
+        "PluginSearchScope",
+    ),
 ];
 
 /// Structs allowed to have public fields, by the file they are declared in and their name.
@@ -893,6 +899,20 @@ const PUBLIC_FIELDS_ALLOWED: &[(&str, &str)] = &[
     (
         "crates/ra-mcp/src/registration_catalog.rs",
         "McpServerConflict",
+    ),
+    // Codex @ e58bf8f5 app-server-protocol/src/protocol/v2/plugin_search.rs: plugin/search
+    // records keep the source fields. Only local results exist here, so responses have one page.
+    (
+        "crates/ra-protocol/src/server/protocol/plugin_search.rs",
+        "PluginSearchParams",
+    ),
+    (
+        "crates/ra-protocol/src/server/protocol/plugin_search.rs",
+        "PluginSearchResponse",
+    ),
+    (
+        "crates/ra-protocol/src/server/protocol/plugin_search.rs",
+        "PluginSearchResult",
     ),
 ];
 

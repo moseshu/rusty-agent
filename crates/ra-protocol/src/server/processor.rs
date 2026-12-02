@@ -646,6 +646,7 @@ impl MessageProcessor {
             | ClientRequest::MarketplaceRemove { .. }
             | ClientRequest::MarketplaceUpgrade { .. }
             | ClientRequest::PluginList { .. }
+            | ClientRequest::PluginSearch { .. }
             | ClientRequest::PluginInstalled { .. }
             | ClientRequest::PluginReconcile { .. }
             | ClientRequest::PluginRead { .. }

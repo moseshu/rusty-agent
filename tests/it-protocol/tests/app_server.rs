@@ -512,7 +512,7 @@ async fn unknown_methods_and_unfit_parameters_are_invalid_requests() {
     let unknown = "Invalid request: unknown variant `account/read`, expected one of \
                    `skills/list`, `skills/extraRoots/set`, `hooks/list`, `marketplace/add`, \
                    `marketplace/remove`, `marketplace/upgrade`, `plugin/list`, \
-                   `plugin/installed`, `plugin/reconcile`, `plugin/read`, `plugin/install`, \
+                   `plugin/search`, `plugin/installed`, `plugin/reconcile`, `plugin/read`, `plugin/install`, \
                    `plugin/uninstall`, \
                    `skills/config/write`, `config/read`, `config/value/write`, \
                    `config/batchWrite`, `configRequirements/read`, \
@@ -586,6 +586,26 @@ async fn mock_experimental_method_requires_experimental_api_capability() {
             error(1, &experimental_required_message("mock/experimentalMethod"))
         );
     }
+}
+
+/// Codex marks `plugin/search` experimental as a whole, so it is refused before any handler runs.
+#[tokio::test]
+async fn plugin_search_requires_experimental_api_capability() {
+    let server = Server::start();
+    let mut connection = server.open(1).await;
+    server.initialize(&mut connection, "client", None).await;
+    let answer = server
+        .call(
+            &mut connection,
+            1,
+            "plugin/search",
+            Some(json!({"searchTerm": "calendar"})),
+        )
+        .await;
+    assert_eq!(
+        answer,
+        error(1, &experimental_required_message("plugin/search"))
+    );
 }
 
 /// With the experimental API, Codex's mock method echoes its value.

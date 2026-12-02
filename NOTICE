@@ -794,6 +794,7 @@ An optional final license column overrides the default Apache-2.0 source license
 | `crates/ra-coding/src/plugins/installed_bundle_sync.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/core-plugins/src/remote/remote_installed_plugin_sync.rs; codex-rs/core-plugins/src/remote/plugin_capabilities.rs; codex-rs/app-server/src/effective_plugin_change.rs |
 | `crates/ra-coding/src/plugins/services.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/app-server/src/plugin_config_reload.rs; codex-rs/app-server/src/effective_plugin_change.rs; codex-rs/app-server/src/request_processors/plugins/local.rs; codex-rs/core/src/plugins/injection.rs |
 | `crates/ra-protocol/src/server/protocol/plugin_management.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/app-server-protocol/src/protocol/v2/plugin.rs |
+| `crates/ra-protocol/src/server/protocol/plugin_search.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/app-server-protocol/src/protocol/v2/plugin_search.rs |
 | `crates/ra-protocol/src/server/protocol/experimental_feature.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/app-server-protocol/src/protocol/v2/experimental_feature.rs (Rust wire records) |
 | `crates/ra-mcp/src/client/http/headers_helper.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/http_headers.rs (connection cache, refresh and parsing) |
 | `crates/ra-mcp/src/client/http/challenge.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/www_authenticate.rs (Bearer insufficient-scope parsing); codex-rs/rmcp-client/src/http_client_adapter.rs (401 challenge collection) |
@@ -813,6 +814,7 @@ An optional final license column overrides the default Apache-2.0 source license
 | `crates/ra-coding/src/mcp/oauth/credential_store.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/oauth/credential_store.rs |
 | `crates/ra-coding/src/mcp/oauth/issuer_binding.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/oauth/issuer_binding.rs |
 | `crates/ra-coding/src/mcp/oauth/client_registration.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/oauth_client_registration.rs |
+| `crates/ra-coding/src/plugins/protocol/search.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/app-server/src/request_processors/plugins/search.rs |
 | `crates/ra-coding/src/mcp/oauth/login.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/perform_oauth_login.rs |
 | `crates/ra-coding/src/mcp/oauth/login_callback_input.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/rmcp-client/src/oauth_callback_input.rs |
 | `crates/ra-coding/src/mcp/oauth/login_support.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/codex-mcp/src/mcp/auth.rs (login support, callback and scope resolution) |
@@ -851,6 +853,7 @@ An optional final license column overrides the default Apache-2.0 source license
 | `crates/ra-coding/src/plugins/remote.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugins/src/remote.rs (public service transport; account mechanisms excluded) |
 | `crates/ra-coding/src/plugins/remote_legacy.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugins/src/remote_legacy.rs (anonymous featured-plugin fetch and errors) |
 | `tests/it-coding/tests/plugin_featured.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugins/src/manager_tests.rs; codex-rs/core-plugins/src/remote_legacy.rs; codex-rs/app-server/tests/suite/v2/plugin_list.rs |
+| `tests/it-coding/tests/plugin_search.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/app-server/tests/suite/v2/plugin_search.rs |
 
 | `crates/ra-coding/src/mcp.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/codex-mcp/src/connection_manager.rs (connection reuse and per-step policy; SDK manager retains worker ownership; direct tool calls from `call_tool`), codex-rs/codex-mcp/src/runtime.rs (`latest_call_tool`) |
 | `tests/it-mcp/tests/product_runtime_binding/policy.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core/src/config/config_tests.rs; codex-rs/core/src/mcp_tool_call_tests.rs; codex-rs/codex-mcp/src/connection_manager_tests.rs (real-loader and transport acceptance adaptations) |

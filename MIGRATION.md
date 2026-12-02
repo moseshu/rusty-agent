@@ -1018,6 +1018,24 @@ converters return `None`, as upstream does. Restoring these protocol records doe
 scheduled-task execution service or an account workspace policy service.
 
 
+### Local plugin search
+
+`plugin/search` searches the configured local marketplaces, as Codex's API-key path does. It is
+experimental, so a connection must opt into the experimental API. The request reads the
+non-project configuration without `cwds` and the latest configuration with them, returns nothing
+when the `plugins` feature is off, for a blank term or for any `cursor`, and filters
+marketplaces by scope: `global` keeps the built-in marketplaces, `personal` keeps the others and
+`workspace` keeps none. Results are ranked as in Codex (exact display name, exact name, prefix,
+substring, exact keyword, then any keyword or combined text), de-duplicated by plugin ID or by
+name across the curated catalogs, capped at 100, and always report `enabled: false`.
+
+Codex also searches its remote plugin catalog for Codex backend accounts, stitches those results
+into the first page and pages through them with `cursor` and `limit`. This product has no such
+account, so every response is a single page with `nextCursor: null`, and `limit` is accepted but
+not consulted. `ra_protocol::server::protocol` gains `PluginSearchParams`, `PluginSearchScope`,
+`PluginSearchResponse`, `PluginSearchResult`, `ClientRequest::PluginSearch` and
+`PluginManagementRequest::PluginSearch`.
+
 ### Protocol record exceptions and consumer reconciliation access
 
 The plugin/config/hook wire records in `ra_protocol::server::protocol` retain the ported
