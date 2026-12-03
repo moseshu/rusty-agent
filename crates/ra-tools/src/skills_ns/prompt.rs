@@ -3,7 +3,14 @@
 
 use std::num::NonZeroUsize;
 
-use ra_core::state::RunId;
+use ra_core::{
+    capability::{
+        ContextProcessor, ContextProcessorRequest, ContextProcessorResult, ContextSummarizer,
+    },
+    error::Result,
+    item::{ContentBlock, Message, MessageRole, ModelInputItem, RunItem, RunItemKind},
+    state::RunId,
+};
 
 use super::{
     SkillToolAuthority, SkillToolAuthoritySelector, SkillToolContext,
@@ -19,7 +26,21 @@ pub(crate) struct SkillCatalogPrompt {
     context_window: Option<i64>,
     max_context_tokens: Option<NonZeroUsize>,
     include_skills_usage_instructions: bool,
+    include_instructions: bool,
     host_surface: bool,
+}
+
+const OPEN_TAG: &str = "<skills_instructions>";
+const CLOSE_TAG: &str = "</skills_instructions>";
+const NO_HOST_SKILLS_BODY: &str =
+    "\n## Host skills update\nNo host skills are currently available.\n";
+const HIDDEN_HOST_SKILLS_BODY: &str = "\n## Host skills update\nHost skills are not listed automatically. Explicit skill mentions can still be resolved when available.\n";
+const OMITTED_HOST_SKILLS_BODY: &str = "\n## Host skills update\nHost skills are available but omitted from the model-visible skills list because the skills context budget was exceeded.\n";
+
+/// Rendered catalog fragments and whether every Host skill was cut by the metadata budget.
+struct RenderedCatalogText {
+    fragments: Option<String>,
+    host_all_omitted: bool,
 }
 
 impl SkillCatalogPrompt {
@@ -30,6 +51,7 @@ impl SkillCatalogPrompt {
             context_window: None,
             max_context_tokens: None,
             include_skills_usage_instructions: false,
+            include_instructions: true,
             host_surface: false,
         }
     }
@@ -71,6 +93,10 @@ impl SkillCatalogPrompt {
         self.include_skills_usage_instructions = true;
     }
 
+    pub(crate) fn exclude_instructions(&mut self) {
+        self.include_instructions = false;
+    }
+
     pub(crate) fn use_host_surface(&mut self) {
         self.host_surface = true;
     }
@@ -109,7 +135,21 @@ impl SkillCatalogPrompt {
     }
 
     pub(crate) async fn render(&self) -> Option<String> {
-        let run_id = self.run_id.as_ref()?;
+        self.render_text().await.fragments
+    }
+
+    async fn render_text(&self) -> RenderedCatalogText {
+        let none = RenderedCatalogText {
+            fragments: None,
+            host_all_omitted: false,
+        };
+        // Codex lists no catalog at all when `skills.include_instructions` is off.
+        if !self.include_instructions {
+            return none;
+        }
+        let Some(run_id) = self.run_id.as_ref() else {
+            return none;
+        };
         let mut catalogs = Vec::new();
         for selector in [
             SkillToolAuthoritySelector::Executor,
@@ -143,6 +183,9 @@ impl SkillCatalogPrompt {
             self.metadata_budget(),
             self.include_skills_usage_instructions,
         );
+        let host_all_omitted = rendered.host.as_ref().is_some_and(|catalog| {
+            catalog.report.included_count == 0 && catalog.report.omitted_count > 0
+        });
         let mut fragments = Vec::new();
         for catalog in [rendered.executor, rendered.cloud, rendered.host]
             .into_iter()
@@ -165,6 +208,76 @@ impl SkillCatalogPrompt {
                 fragments.push(fragment.render());
             }
         }
-        (!fragments.is_empty()).then(|| fragments.join("\n"))
+        RenderedCatalogText {
+            fragments: (!fragments.is_empty()).then(|| fragments.join("\n")),
+            host_all_omitted,
+        }
+    }
+
+    /// The developer message that advances the catalog retained in `input` to the current one,
+    /// or `None` when the retained catalog is current.
+    ///
+    /// Ports Codex's `host_skills_world_state_section`. Codex compares a persisted snapshot;
+    /// Rusty Agent compares the last catalog message retained in the model-visible history, so
+    /// resume and compaction read the same source as the model.
+    pub(crate) async fn history_update(&self, input: &[ModelInputItem]) -> Option<Message> {
+        let previous = input.iter().rev().find_map(|item| {
+            let ModelInputItem::Message(message) = item else {
+                return None;
+            };
+            let [ContentBlock::Text(text)] = message.content() else {
+                return None;
+            };
+            let text = text.text();
+            (message.role() == MessageRole::Developer
+                && text.trim_start().starts_with(OPEN_TAG)
+                && text.trim_end().ends_with(CLOSE_TAG))
+            .then_some(text)
+        });
+        let rendered = self.render_text().await;
+        let wrap = |body: &str| format!("{OPEN_TAG}{body}{CLOSE_TAG}");
+        let current = match rendered.fragments {
+            Some(fragments) => fragments,
+            None if rendered.host_all_omitted => wrap(OMITTED_HOST_SKILLS_BODY),
+            // A catalog that was never shown needs no removal notice.
+            None => {
+                previous?;
+                wrap(if self.include_instructions {
+                    NO_HOST_SKILLS_BODY
+                } else {
+                    HIDDEN_HOST_SKILLS_BODY
+                })
+            }
+        };
+        (Some(current.as_str()) != previous).then(|| Message::developer(current))
+    }
+}
+
+// Records catalog changes between model calls, as Codex's per-step world-state check does.
+// Changes found when a turn starts are recorded by the host before the turn's prompt.
+#[async_trait::async_trait]
+impl ContextProcessor for SkillCatalogPrompt {
+    async fn process_context(
+        &self,
+        request: ContextProcessorRequest,
+        _summarizer: &dyn ContextSummarizer,
+    ) -> Result<ContextProcessorResult> {
+        let mut input = request.input().to_vec();
+        let Some(message) = self.history_update(&input).await else {
+            return Ok(ContextProcessorResult::new(input));
+        };
+        let suffix = request.suffix();
+        let offset = if input.ends_with(suffix) {
+            input.len() - suffix.len()
+        } else {
+            input.len()
+        };
+        input.insert(offset, ModelInputItem::Message(message.clone()));
+        Ok(
+            ContextProcessorResult::new(input).with_generated_items(vec![RunItem::new(
+                request.record_id().clone(),
+                RunItemKind::Message(message),
+            )]),
+        )
     }
 }

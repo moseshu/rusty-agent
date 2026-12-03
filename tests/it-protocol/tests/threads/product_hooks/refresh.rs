@@ -10,6 +10,9 @@ mod selected_local_mcp;
 #[path = "refresh/mcp_auth_status.rs"]
 mod mcp_auth_status;
 
+#[path = "refresh/mcp_server_status.rs"]
+mod mcp_server_status;
+
 #[path = "refresh/mcp_oauth_login.rs"]
 mod mcp_oauth_login;
 
@@ -550,10 +553,7 @@ async fn explicit_reload_updates_plugin_skills_mcp_and_hooks_on_the_loaded_threa
         let request = home.script.last_request();
         let model_input = serde_json::to_string(request.input()).unwrap();
         assert_eq!(
-            request
-                .system_instructions()
-                .unwrap_or_default()
-                .contains("Find the reload probe"),
+            latest_skill_catalog(&request).contains("Find the reload probe"),
             enabled,
             "{phase}",
         );

@@ -68,6 +68,16 @@ pub trait ThreadProductRuntime: Send + Sync + 'static {
         None
     }
 
+    /// Discovers status from a current product configuration, when this runtime supplies it.
+    async fn discover_mcp_status(
+        &self,
+        _server_name: Option<&str>,
+        _full: bool,
+    ) -> Option<Result<Vec<super::protocol::McpServerStatus>, crate::frame::JsonRpcErrorObject>>
+    {
+        None
+    }
+
     /// Reconciles product sources before each turn submission, including submissions without
     /// settings overrides.
     async fn activate_turn(&self) {}

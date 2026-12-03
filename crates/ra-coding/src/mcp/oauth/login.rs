@@ -278,7 +278,7 @@ pub async fn perform_oauth_login_silent(
     .await
 }
 
-async fn perform_oauth_login_with_browser_output(
+pub(super) async fn perform_oauth_login_with_browser_output(
     store: &OAuthLoginStore,
     server_name: &str,
     server_url: &str,

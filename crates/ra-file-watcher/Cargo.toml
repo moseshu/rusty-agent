@@ -1,0 +1,19 @@
+[package]
+name = "ra-file-watcher"
+description = "Watches subscribed paths and routes coalesced change notifications."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+test-api = []
+
+[dependencies]
+notify = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tracing = { workspace = true }

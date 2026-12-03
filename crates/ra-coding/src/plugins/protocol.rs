@@ -7,7 +7,7 @@ use super::marketplace::MarketplacePluginSource;
 use super::{ConfiguredMarketplacePlugin, PluginReadOutcome, PluginServices};
 use ra_protocol::{
     frame::JsonRpcErrorObject,
-    server::{PluginConfigQueue, PluginManagement, protocol as wire},
+    server::{PluginConfigQueue, PluginInstallNotifications, PluginManagement, protocol as wire},
 };
 use serde::Serialize;
 use std::sync::Arc;
@@ -55,6 +55,26 @@ impl PluginManagement for PluginRequestProcessor {
         self.services.subscribe()
     }
 
+    fn subscribe_skills_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(self.services.subscribe_skills_changes())
+    }
+
+    async fn install_with_notifications(
+        &self,
+        params: wire::PluginInstallParams,
+        notifications: PluginInstallNotifications,
+    ) -> Result<serde_json::Value, JsonRpcErrorObject> {
+        Box::pin(self.install_plugin(params, Some(notifications))).await
+    }
+
+    async fn discover_mcp_status(
+        &self,
+        server_name: Option<&str>,
+        full: bool,
+    ) -> Option<Result<Vec<wire::McpServerStatus>, JsonRpcErrorObject>> {
+        Some(Box::pin(self.discover_global_mcp_status(server_name, full)).await)
+    }
+
     /// Codex's global login: the target comes from the freshly loaded non-project configuration,
     /// and success invalidates the MCP runtimes these services keep reconciled.
     async fn start_mcp_oauth_login(
@@ -66,6 +86,28 @@ impl PluginManagement for PluginRequestProcessor {
 }
 
 impl PluginRequestProcessor {
+    async fn install_plugin(
+        &self,
+        params: wire::PluginInstallParams,
+        notifications: Option<PluginInstallNotifications>,
+    ) -> Result<serde_json::Value, JsonRpcErrorObject> {
+        let path = params
+            .marketplace_path
+            .ok_or_else(|| invalid("plugin/install requires marketplacePath"))?;
+        let result = Box::pin(self.services.install_with_notifications(
+            super::PluginInstallRequest {
+                marketplace_path: path,
+                plugin_name: params.plugin_name,
+            },
+            notifications,
+        ))
+        .await
+        .map_err(plugin_install_error)?;
+        json(wire::PluginInstallResponse {
+            auth_policy: result.auth_policy.into(),
+        })
+    }
+
     /// The executor environments shared with these services' threads, built from the host's
     /// startup configuration. A failure leaves executor-routed servers without a route, which the
     /// login reports.
@@ -77,6 +119,42 @@ impl PluginRequestProcessor {
                 None
             }
         }
+    }
+
+    async fn discover_global_mcp_status(
+        &self,
+        name: Option<&str>,
+        full: bool,
+    ) -> Result<Vec<wire::McpServerStatus>, JsonRpcErrorObject> {
+        let config = self
+            .services
+            .config_manager
+            .load_non_project_config()
+            .await
+            .map_err(|error| internal(format!("failed to reload config: {error}")))?;
+        let plugins = self
+            .services
+            .plugins_for_config(&config.plugins_config_input())
+            .await;
+        let catalog = config.mcp_catalog(&plugins);
+        let remote = catalog.servers().any(|(server, resolved)| {
+            name.is_none_or(|name| server == name) && !resolved.config().is_local_environment()
+        });
+        let environments = if remote {
+            self.executor_environments().await
+        } else {
+            None
+        };
+        let plan = super::runtime_config::runtime_mcp_servers(
+            &config,
+            &catalog,
+            None,
+            None,
+            environments.as_deref(),
+        );
+        crate::mcp::discover_status(plan, None, name, full)
+            .await
+            .map_err(internal)
     }
 
     async fn start_mcp_oauth_login_now(
@@ -279,19 +357,7 @@ impl PluginRequestProcessor {
                 })
             }
             wire::PluginManagementRequest::PluginInstall(params) => {
-                let path = params
-                    .marketplace_path
-                    .ok_or_else(|| invalid("plugin/install requires marketplacePath"))?;
-                let result = services
-                    .install(super::PluginInstallRequest {
-                        marketplace_path: path,
-                        plugin_name: params.plugin_name,
-                    })
-                    .await
-                    .map_err(plugin_install_error)?;
-                json(wire::PluginInstallResponse {
-                    auth_policy: result.auth_policy.into(),
-                })
+                Box::pin(self.install_plugin(params, None)).await
             }
             wire::PluginManagementRequest::PluginUninstall(params) => {
                 services
@@ -360,35 +426,38 @@ impl PluginRequestProcessor {
                 })
             }
             wire::PluginManagementRequest::SkillsList(params) => {
-                if params.force_reload {
-                    services.skills.clear_cache();
-                }
                 let cwds = if params.cwds.is_empty() {
                     vec![services.config_manager.cwd().to_path_buf()]
                 } else {
                     params.cwds
                 };
+                // Codex lists project skills through the default environment's filesystem and
+                // skips them when no default environment is configured.
+                let fs = self
+                    .executor_environments()
+                    .await
+                    .and_then(|manager| manager.default_environment())
+                    .map(|environment| environment.get_filesystem());
                 let mut data = Vec::new();
-                for cwd in cwds {
-                    let absolute =
-                        ra_paths::AbsolutePathBuf::from_absolute_path(&cwd).map_err(invalid)?;
-                    match services.snapshot(absolute).await {
+                for (cwd, snapshot) in services
+                    .skills_for_cwds(cwds, params.force_reload, fs)
+                    .await
+                {
+                    match snapshot {
                         Ok(snapshot) => data.push(wire::SkillsListEntry {
                             cwd,
                             skills: snapshot
-                                .skills
                                 .outcome()
                                 .skills
                                 .iter()
                                 .map(|skill| {
                                     skill_metadata(
                                         skill,
-                                        snapshot.skills.outcome().is_skill_enabled(skill),
+                                        snapshot.outcome().is_skill_enabled(skill),
                                     )
                                 })
                                 .collect(),
                             errors: snapshot
-                                .skills
                                 .outcome()
                                 .errors
                                 .iter()
@@ -411,6 +480,9 @@ impl PluginRequestProcessor {
                 json(wire::SkillsListResponse { data })
             }
             wire::PluginManagementRequest::SkillsExtraRootsSet(params) => {
+                services
+                    .skills_watcher()
+                    .register_runtime_extra_roots(&params.extra_roots);
                 services.skills.set_extra_roots(params.extra_roots);
                 // Codex clears the skill cache only; loaded threads keep their hooks.
                 services.invalidate_caches();

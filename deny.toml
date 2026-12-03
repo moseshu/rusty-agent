@@ -107,6 +107,13 @@ allow = ["Zlib"]
 crate = "const_format_proc_macros@0.2.34"
 allow = ["Zlib"]
 
+# ra-file-watcher -> notify 8.2.2（文件监视，移植 Codex 的 file-watcher）。Codex 的 deny.toml
+# 全局允许 CC0-1.0；这里只放行这一个 crate 的这一个版本。2026-12-03 由维护者明确允许；
+# 版本变化时重新决定。
+[[licenses.exceptions]]
+crate = "notify@8.2.2"
+allow = ["CC0-1.0"]
+
 [bans]
 # 重复版本只警告：传递依赖的版本收敛不在我们控制之内，报错会让 CI 长期红着，
 # 而长期红着的门禁等于没有门禁。

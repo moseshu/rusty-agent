@@ -42,6 +42,33 @@ impl PluginConfigQueue {
     }
 }
 
+/// The app-server notification sink for OAuth logins started during plugin installation.
+#[derive(Clone)]
+pub struct PluginInstallNotifications(Arc<OutgoingMessageSender>);
+
+impl PluginInstallNotifications {
+    pub(crate) fn new(outgoing: Arc<OutgoingMessageSender>) -> Self {
+        Self(outgoing)
+    }
+
+    /// Queues the outcome for initialized clients, waiting for output capacity.
+    pub async fn oauth_login_completed(&self, name: String, error: Option<String>) {
+        let notification = super::protocol::McpServerOauthLoginCompletedNotification {
+            name,
+            thread_id: None,
+            login_id: None,
+            success: error.is_none(),
+            error,
+        };
+        self.0
+            .send_server_notification(ServerNotification::new(
+                "mcpServer/oauthLogin/completed",
+                serde_json::to_value(notification).unwrap_or(Value::Null),
+            ))
+            .await;
+    }
+}
+
 /// Product-owned configuration and package operations, installed independently of
 /// provider-neutral threads.
 #[async_trait]
@@ -59,6 +86,32 @@ pub trait PluginManagement: Send + Sync + 'static {
 
     /// Receives invalidations; notification acknowledges a state change, not runtime readiness.
     fn subscribe(&self) -> watch::Receiver<u64>;
+
+    /// Receives on-disk skill changes the product detected; each is forwarded as
+    /// `skills/changed`. Products that do not watch skill roots keep the default.
+    fn subscribe_skills_changes(&self) -> Option<watch::Receiver<u64>> {
+        None
+    }
+
+    /// Handles plugin installation with the app-server's OAuth notification sink.
+    async fn install_with_notifications(
+        &self,
+        params: super::protocol::PluginInstallParams,
+        _notifications: PluginInstallNotifications,
+    ) -> Result<Value, JsonRpcErrorObject> {
+        self.handle(PluginManagementRequest::PluginInstall(params))
+            .await
+    }
+
+    /// Discovers status from a current product configuration, when this runtime supplies it.
+    async fn discover_mcp_status(
+        &self,
+        _server_name: Option<&str>,
+        _full: bool,
+    ) -> Option<Result<Vec<super::protocol::McpServerStatus>, crate::frame::JsonRpcErrorObject>>
+    {
+        None
+    }
 
     /// Prepares an interactive MCP OAuth login against the global configuration, as Codex's
     /// `mcpServer/oauth/login` does when it names no thread. The contract of the returned
@@ -96,9 +149,23 @@ impl PluginControlSlot {
     pub(crate) fn forward(&self, outgoing: Arc<OutgoingMessageSender>) -> Option<PluginForwarder> {
         let control = self.get().ok()?;
         let mut changes = control.subscribe();
-        Some(PluginForwarder(tokio::spawn(async move {
-            while changes.changed().await.is_ok() {
+        let mut skills_changes = control.subscribe_skills_changes();
+        let changes = tokio::spawn(async move {
+            loop {
+                let result = match &mut skills_changes {
+                    Some(skills_changes) => tokio::select! {
+                        result = changes.changed() => result,
+                        result = skills_changes.changed() => result,
+                    },
+                    None => changes.changed().await,
+                };
+                if result.is_err() {
+                    break;
+                }
                 changes.borrow_and_update();
+                if let Some(skills_changes) = &mut skills_changes {
+                    skills_changes.borrow_and_update();
+                }
                 outgoing
                     .send_server_notification(ServerNotification::new(
                         "skills/changed",
@@ -106,7 +173,8 @@ impl PluginControlSlot {
                     ))
                     .await;
             }
-        })))
+        });
+        Some(PluginForwarder(changes))
     }
 }
 pub(crate) struct PluginForwarder(tokio::task::JoinHandle<()>);

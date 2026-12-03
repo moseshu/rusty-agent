@@ -58,6 +58,7 @@ ra-tools = { workspace = true }
 ra-protocol = { workspace = true }
 ra-execpolicy = { workspace = true }
 ra-paths = { workspace = true }
+ra-file-watcher = { workspace = true }
 shlex = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }

@@ -121,7 +121,7 @@ pub(crate) fn configure_auth_status(
     }
     let unavailable_status = unavailable
         .iter()
-        .filter_map(|(name, _)| {
+        .filter_map(|(name, reason)| {
             let server = resolved.get(name.as_str())?;
             let config = server.config();
             let (connection, auth) = if config.enabled {
@@ -131,7 +131,10 @@ pub(crate) fn configure_auth_status(
             };
             Some((
                 name.clone(),
-                McpServerStatus::new(name, connection).with_auth_status(auth),
+                McpServerStatus::new(name, connection)
+                    .with_auth_status(auth)
+                    .with_http_origin(product::http_origin(config))
+                    .with_tools(BTreeMap::new(), config.enabled.then(|| reason.clone())),
             ))
         })
         .collect();
@@ -140,6 +143,87 @@ pub(crate) fn configure_auth_status(
         unavailable,
         unavailable_status,
     }
+}
+
+/// Uses a request-owned connection set for discovery, as Codex does for status listing.
+pub(crate) async fn discover_status(
+    mut plan: RuntimeMcpPlan,
+    live: Option<&CodingMcpRuntime>,
+    name: Option<&str>,
+    full: bool,
+) -> Result<Vec<McpServerStatus>> {
+    plan.servers
+        .retain(|server| name.is_none_or(|name| server.server.name() == name));
+    let mut reused = Vec::new();
+    let mut to_discover = Vec::new();
+    let live_entries = live.map(CodingMcpRuntime::entries);
+    // Codex reports a thread connection's state only while its published server matches the
+    // requested configuration.
+    let mut matching = std::collections::BTreeSet::new();
+    for mut server in std::mem::take(&mut plan.servers) {
+        let live_entry = live_entries.as_ref().and_then(|entries| {
+            entries.iter().find(|entry| {
+                entry.server.name() == server.server.name()
+                    && server.identity.is_some()
+                    && entry.identity == server.identity
+                    && entry.configured_enabled == server.enabled
+            })
+        });
+        if live_entry.is_some() {
+            matching.insert(server.server.name().to_owned());
+        }
+        let published = live_entry.filter(|_| {
+            server
+                .product_policy
+                .as_ref()
+                .is_some_and(|policy| policy.executor_owned)
+        });
+        if let Some(entry) = published {
+            reused.push(Arc::clone(entry).inventory(full));
+        } else {
+            server.lazy_startup = false;
+            to_discover.push(server);
+        }
+    }
+    plan.servers = to_discover;
+    plan.unavailable_status
+        .retain(|server, _| name.is_none_or(|name| server == name));
+    // A server with no connection route has no transport identity to compare.
+    matching.extend(plan.unavailable_status.keys().cloned());
+    let runtime = CodingMcpRuntime::new_with_owner(plan, McpDiscoveryOptions::new(), None, None)?;
+    runtime.connect_all().await?;
+    let statuses = join_all(
+        runtime
+            .get_mcp_status()
+            .iter()
+            .map(|status| runtime.inventory(status.name(), full)),
+    )
+    .await;
+    // Discovery has its own connections. Report lifecycle state from the loaded thread.
+    let live_status: BTreeMap<_, _> = live
+        .into_iter()
+        .flat_map(CodingMcpRuntime::get_mcp_status)
+        .filter(|status| matching.contains(status.name()))
+        .map(|status| (status.name().to_owned(), status.runtime_status()))
+        .collect();
+    // The statuses are already collected; Codex drops its request-owned connections, and a
+    // failure to close them does not fail the listing.
+    if let Err(error) = runtime.shutdown().await {
+        tracing::warn!(%error, "failed to close MCP status discovery connections");
+    }
+    let mut statuses: Vec<_> = statuses
+        .into_iter()
+        .map(|mut status| {
+            let connection = live_status.get(status.name()).copied().flatten();
+            if let Some(error) = status.startup_error() {
+                let error = format!("MCP startup failed: {error}");
+                status = status.with_tools(BTreeMap::new(), Some(error));
+            }
+            status.with_runtime_status(connection)
+        })
+        .collect();
+    statuses.extend(join_all(reused).await);
+    Ok(statuses)
 }
 
 /// One resolved server's interactive login inputs, routed as its status probe is.
@@ -1055,12 +1139,11 @@ impl Entry {
         let (mut status, generation) = entry.snapshot_with_generation();
         let view = entry.binding_view();
         let auth_status = view.auth_status.clone();
-        if let Some(plugin_id) = view
-            .product_policy
-            .as_ref()
-            .and_then(|policy| policy.plugin_id.clone())
-        {
-            status = status.with_plugin_id(plugin_id);
+        if let Some(policy) = &view.product_policy {
+            status = status.with_http_origin(policy.http_origin.clone());
+            if let Some(plugin_id) = &policy.plugin_id {
+                status = status.with_plugin_id(plugin_id.clone());
+            }
         }
         let client = entry
             .ready()

@@ -75,6 +75,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("ra-config", Layer::Service),
     ("ra-network-proxy", Layer::Service),
     ("ra-filesystem", Layer::Service),
+    ("ra-file-watcher", Layer::Service),
     ("ra-executor-protocol", Layer::Service),
     ("ra-executor", Layer::Service),
     ("ra-http", Layer::Service),
@@ -176,6 +177,7 @@ const ALLOWED_INTERNAL_DEPS: &[(&str, &[&str])] = &[
         &["ra-core", "ra-paths", "ra-filesystem", "ra-execpolicy"],
     ),
     ("ra-filesystem", &["ra-paths"]),
+    ("ra-file-watcher", &[]),
     ("ra-http", &["ra-tls"]),
     // Codex's aws-auth: AWS SDK credentials and SigV4 signing, with SDK HTTP routed through the
     // application client so network policy applies to metadata and STS traffic.
@@ -296,6 +298,7 @@ const ALLOWED_INTERNAL_DEPS: &[(&str, &[&str])] = &[
             "ra-protocol",
             "ra-execpolicy",
             "ra-paths",
+            "ra-file-watcher",
         ],
     ),
     ("ra-cli", &["ra-coding", "ra-protocol", "ra-eval"]),

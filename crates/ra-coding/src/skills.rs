@@ -35,6 +35,7 @@ pub struct SkillCatalogPromptConfig {
     context_windows: ContextWindowConfig,
     max_context_tokens: Option<NonZeroUsize>,
     include_skills_usage_instructions: bool,
+    exclude_instructions: bool,
     required_skills: Vec<(String, Vec<String>)>,
 }
 
@@ -87,6 +88,14 @@ impl SkillCatalogPromptConfig {
     #[must_use]
     pub fn with_usage_instructions(mut self) -> Self {
         self.include_skills_usage_instructions = true;
+        self
+    }
+
+    /// Codex's `skills.include_instructions`, on by default. When off, no catalog is listed and
+    /// explicit skill mentions still resolve.
+    #[must_use]
+    pub const fn with_include_instructions(mut self, include: bool) -> Self {
+        self.exclude_instructions = !include;
         self
     }
 
@@ -151,6 +160,7 @@ fn override_lookup_key(model: &str) -> String {
         .collect()
 }
 
+#[derive(Clone)]
 pub(crate) struct SkillCatalogCapability {
     inner: SkillsNsCapability,
     config: SkillCatalogPromptConfig,
@@ -159,6 +169,42 @@ pub(crate) struct SkillCatalogCapability {
 impl SkillCatalogCapability {
     pub(crate) const fn new(inner: SkillsNsCapability, config: SkillCatalogPromptConfig) -> Self {
         Self { inner, config }
+    }
+
+    /// Applies the product configuration for a run of `model`.
+    fn configured(&self, model: Option<&str>) -> Result<SkillsNsCapability> {
+        let window = model
+            .map(|model| self.config.context_window(model))
+            .map(|window| i64::try_from(window).unwrap_or(i64::MAX));
+        let mut capability = self.inner.clone().with_catalog_context_window(window);
+        capability =
+            capability.with_executor_access_policy(Arc::new(access::CodingSkillAccessPolicy))?;
+        if let Some(limit) = self.config.max_context_tokens {
+            capability = capability.with_catalog_max_context_tokens(limit);
+        }
+        if self.config.include_skills_usage_instructions {
+            capability = capability.with_skills_usage_instructions();
+        }
+        if self.config.exclude_instructions {
+            capability = capability.without_catalog_instructions();
+        }
+        for (environment_id, names) in &self.config.required_skills {
+            capability = capability.with_required_skills(environment_id, names.iter().cloned());
+        }
+        Ok(capability)
+    }
+
+    /// The catalog message to record before the next turn's prompt, if the catalog changed.
+    pub(crate) async fn turn_start_update(
+        &self,
+        model: Option<&str>,
+        history: &[ra_core::item::ModelInputItem],
+    ) -> Result<Option<ra_core::item::Message>> {
+        let run_id = ra_core::state::RunId::new(format!("turn-start-{}", uuid::Uuid::now_v7()));
+        Ok(self
+            .configured(model)?
+            .catalog_history_update(&run_id, history)
+            .await)
     }
 }
 
@@ -172,23 +218,8 @@ impl Capability for SkillCatalogCapability {
     }
 
     fn bind(&self, context: &RunContext) -> Result<Option<Arc<dyn Capability>>> {
-        let window = context
-            .resolved_model_name()
-            .map(|model| self.config.context_window(model))
-            .map(|window| i64::try_from(window).unwrap_or(i64::MAX));
-        let mut capability = self.inner.clone().with_catalog_context_window(window);
-        capability =
-            capability.with_executor_access_policy(Arc::new(access::CodingSkillAccessPolicy))?;
-        if let Some(limit) = self.config.max_context_tokens {
-            capability = capability.with_catalog_max_context_tokens(limit);
-        }
-        if self.config.include_skills_usage_instructions {
-            capability = capability.with_skills_usage_instructions();
-        }
-        for (environment, names) in &self.config.required_skills {
-            capability = capability.with_required_skills(environment, names.iter().cloned());
-        }
-        capability.bind(context)
+        self.configured(context.resolved_model_name())?
+            .bind(context)
     }
 }
 
@@ -213,6 +244,7 @@ mod model;
 mod name_counts;
 mod selection;
 mod system;
+mod watcher;
 pub use host_outcome::SkillLoadOutcome;
 pub use host_service::{HostSkillsLoadInput, HostSkillsRequest, HostSkillsService};
 pub use host_snapshot::HostSkillsSnapshot;
@@ -235,3 +267,6 @@ pub use name_counts::build_skill_name_counts;
 pub use parser::{ParsedSkillFrontmatter, SkillParseError, parse_skill_frontmatter_metadata};
 pub use selection::{ExplicitSkillLookup, collect_explicit_skill_mentions};
 pub use system::{SystemSkillsError, install_system_skills, system_cache_root_dir};
+pub(crate) use watcher::{
+    SkillsWatcher, WATCHER_THROTTLE_INTERVAL as SKILLS_WATCHER_THROTTLE_INTERVAL,
+};

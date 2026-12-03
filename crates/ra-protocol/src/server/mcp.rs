@@ -175,31 +175,40 @@ impl Drop for Forwarder {
     }
 }
 
-pub(crate) fn prepare_list(
-    control: &dyn McpRuntimeControl,
+pub(crate) fn list_status(
+    product: Option<Arc<dyn super::ThreadProductRuntime>>,
+    plugins: Option<Arc<dyn super::PluginManagement>>,
+    control: Result<Arc<dyn McpRuntimeControl>, JsonRpcErrorObject>,
     params: ListMcpServerStatusParams,
+) -> BoxFuture<'static, Result<ListMcpServerStatusResponse, JsonRpcErrorObject>> {
+    let product = product.filter(|_| params.thread_id.is_some());
+    let plugins = plugins.filter(|_| params.thread_id.is_none());
+    if product.is_none() && plugins.is_none() {
+        // Embedded control hosts take the registry snapshot before releasing the request queue.
+        let fallback = control.and_then(|control| prepare_list(control.as_ref(), &params));
+        return Box::pin(async move { Ok(fallback?.await) });
+    }
+    Box::pin(async move {
+        let full = params.detail != Some(super::protocol::McpServerStatusDetail::ToolsAndAuthOnly);
+        let name = params.server_name.as_deref();
+        let discovered = match (product, plugins) {
+            (Some(product), _) => product.discover_mcp_status(name, full).await,
+            (_, Some(plugins)) => plugins.discover_mcp_status(name, full).await,
+            (None, None) => None,
+        };
+        if let Some(discovered) = discovered {
+            return page_discovered_status(discovered?, &params);
+        }
+        Ok(prepare_list(control?.as_ref(), &params)?.await)
+    })
+}
+
+fn prepare_list(
+    control: &dyn McpRuntimeControl,
+    params: &ListMcpServerStatusParams,
 ) -> Result<BoxFuture<'static, ListMcpServerStatusResponse>, JsonRpcErrorObject> {
     let mut statuses = control.get_mcp_status();
-    statuses.sort_by(|a, b| a.name().cmp(b.name()));
-    statuses.retain(|status| {
-        params
-            .server_name
-            .as_deref()
-            .is_none_or(|name| status.name() == name)
-    });
-    let total = statuses.len();
-    let start = params.cursor.map_or(Ok(0), |cursor| {
-        cursor
-            .parse::<usize>()
-            .map_err(|_| JsonRpcErrorObject::invalid_request(format!("invalid cursor: {cursor}")))
-    })?;
-    if start > total {
-        return Err(JsonRpcErrorObject::invalid_request(format!(
-            "cursor {start} exceeds total MCP servers {total}"
-        )));
-    }
-    let limit = params.limit.map_or(total, |n| n.max(1) as usize);
-    let end = start.saturating_add(limit).min(total);
+    let (start, end, total) = status_page(&mut statuses, params)?;
     let full = params.detail != Some(super::protocol::McpServerStatusDetail::ToolsAndAuthOnly);
     let inventories: Vec<_> = statuses[start..end]
         .iter()
@@ -211,4 +220,42 @@ pub(crate) fn prepare_list(
             next_cursor: (end < total).then(|| end.to_string()),
         }
     }))
+}
+
+fn page_discovered_status(
+    mut statuses: Vec<McpServerStatus>,
+    params: &ListMcpServerStatusParams,
+) -> Result<ListMcpServerStatusResponse, JsonRpcErrorObject> {
+    let (start, end, total) = status_page(&mut statuses, params)?;
+    Ok(ListMcpServerStatusResponse {
+        data: statuses.drain(start..end).collect(),
+        next_cursor: (end < total).then(|| end.to_string()),
+    })
+}
+
+fn status_page(
+    statuses: &mut Vec<McpServerStatus>,
+    params: &ListMcpServerStatusParams,
+) -> Result<(usize, usize, usize), JsonRpcErrorObject> {
+    statuses.sort_by(|a, b| a.name().cmp(b.name()));
+    statuses.retain(|status| {
+        params
+            .server_name
+            .as_deref()
+            .is_none_or(|name| status.name() == name)
+    });
+    let total = statuses.len();
+    let start = params.cursor.as_deref().map_or(Ok(0), |cursor| {
+        cursor
+            .parse::<usize>()
+            .map_err(|_| JsonRpcErrorObject::invalid_request(format!("invalid cursor: {cursor}")))
+    })?;
+    if start > total {
+        return Err(JsonRpcErrorObject::invalid_request(format!(
+            "cursor {start} exceeds total MCP servers {total}"
+        )));
+    }
+    let limit = params.limit.map_or(total, |n| n.max(1) as usize);
+    let end = start.saturating_add(limit).min(total);
+    Ok((start, end, total))
 }

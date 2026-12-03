@@ -526,7 +526,17 @@ impl MessageProcessor {
                         )
                         .await
                 }
-                Ok(control) => control.handle(request).await,
+                Ok(control) => match request {
+                    super::protocol::PluginManagementRequest::PluginInstall(params) => {
+                        control
+                            .install_with_notifications(
+                                params,
+                                super::PluginInstallNotifications::new(Arc::clone(&self.outgoing)),
+                            )
+                            .await
+                    }
+                    request => control.handle(request).await,
+                },
                 Err(err) => Err(err),
             };
             match result {
@@ -537,23 +547,28 @@ impl MessageProcessor {
         }
         match client_request {
             ClientRequest::McpServerStatusList { params, .. } => {
+                let thread = params.thread_id.as_deref().and_then(|id| {
+                    self.thread_manager
+                        .get_thread(&ra_core::session::SessionId::new(id))
+                });
+                let product = thread.and_then(|thread| thread.product.clone());
+                let plugins = self.plugins.get().ok();
                 let control = match params.thread_id.as_deref() {
                     Some(thread_id) => self.thread_mcp_runtime(thread_id),
                     None => self.mcp.get(),
                 };
-                let result =
-                    control.and_then(|control| super::mcp::prepare_list(control.as_ref(), params));
-                match result {
-                    Ok(inventory) => {
-                        let outgoing = Arc::clone(&self.outgoing);
-                        rpc_gate.spawn_admitted(async move {
+                let outgoing = Arc::clone(&self.outgoing);
+                let status = super::mcp::list_status(product, plugins, control, params);
+                rpc_gate.spawn_admitted(async move {
+                    match status.await {
+                        Ok(response) => {
                             outgoing
-                                .send_serialized_response(request_id, inventory.await)
+                                .send_serialized_response(request_id, response)
                                 .await;
-                        });
+                        }
+                        Err(error) => outgoing.send_error(request_id, error).await,
                     }
-                    Err(error) => self.outgoing.send_error(request_id, error).await,
-                }
+                });
             }
             ClientRequest::McpServerRefresh { .. }
             | ClientRequest::McpServerReconnect { .. }

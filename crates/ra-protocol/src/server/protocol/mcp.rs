@@ -235,6 +235,20 @@ impl McpServerStatus {
         self
     }
 
+    /// Sets the connection state observed in the loaded thread, if any.
+    #[must_use]
+    pub const fn with_runtime_status(mut self, status: Option<McpServerConnectionStatus>) -> Self {
+        self.runtime_status = status;
+        self
+    }
+
+    /// Sets the configured HTTP origin, without URL credentials, path or query.
+    #[must_use]
+    pub fn with_http_origin(mut self, origin: Option<String>) -> Self {
+        self.http_origin = origin;
+        self
+    }
+
     /// Adds initialized server identity and capabilities.
     #[must_use]
     pub fn with_server_info(mut self, info: Value, capabilities: Value) -> Self {

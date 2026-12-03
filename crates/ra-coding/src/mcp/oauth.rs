@@ -46,6 +46,8 @@ mod login;
 mod login_support;
 mod login_target;
 mod persistor;
+mod plugin_install;
+pub(crate) use self::plugin_install::{plugin_redirect_mode, start_plugin_mcp_oauth_logins};
 mod refresh_lock;
 mod resolved_store;
 mod runtime;

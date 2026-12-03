@@ -36,6 +36,8 @@ pub(super) struct ProductMcpPolicy {
     overrides: BTreeMap<String, AppToolApproval>,
     output_limits: BTreeMap<String, usize>,
     pub(super) plugin_id: Option<String>,
+    pub(super) http_origin: Option<String>,
+    pub(super) executor_owned: bool,
     allow_persistent: bool,
     pub(super) elicitation: bool,
     pub(super) persist_path: Option<PathBuf>,
@@ -62,6 +64,8 @@ impl ProductMcpPolicy {
                         .map(|limit| (name.clone(), limit.get()))
                 })
                 .collect(),
+            http_origin: super::product::http_origin(server.config()),
+            executor_owned: !server.config().is_local_environment(),
             plugin_id: match server.source() {
                 McpServerSource::Plugin(plugin) | McpServerSource::SelectedPlugin(plugin) => {
                     Some(plugin.plugin_id().to_owned())

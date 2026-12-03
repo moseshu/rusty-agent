@@ -2734,3 +2734,67 @@ them, normally by building the value with `Config::plugin_runtime_config()`. Thi
 source-breaking change for code that builds the struct literally; the public-api gate does not
 cover `ra-coding`. `ra_coding::mcp::oauth` gains Codex's login entry points (`perform_oauth_login`, `_silent`,
 `_return_url`, `_with_callback_input`) with an explicit product home, and its login helpers.
+
+### Skill watching, install-time MCP OAuth and `skills/list` refresh
+
+A new crate, `ra-file-watcher`, ports Codex's `file-watcher`: path registrations held by
+`WatchRegistration` guards, throttled event receivers, and fallback to the nearest existing
+ancestor of a path that does not exist yet. Its test-only surface is behind the `test-api` feature.
+
+As in Codex, loaded threads watch user and project skill roots from their local environment.
+Plugin roots use plugin lifecycle invalidation. A thread on a remote or unknown environment
+watches nothing. Runtime roots set through `skills/extraRoots/set` are watched as they are set.
+When a watched root changes, the skill cache is cleared and clients receive `skills/changed`.
+Changes confined to the system skill cache do not notify. The watcher throttles events to one batch
+every 10 seconds, as in Codex. It starts with the first registration, not at server start, and
+stops when the plugin services are dropped, because the server has no explicit shutdown hook.
+`PluginServices::set_skills_watch_throttle_for_test` (feature `test-api`) shortens the interval.
+
+`plugin/install` now starts OAuth logins for the newly installed plugin's MCP servers, as Codex's
+`start_plugin_mcp_oauth_logins` does. Plugin requirements are applied first. Servers that are
+disabled, enterprise-managed, or not local are skipped. Discovery uses the server's HTTP client and
+headers helper, with Codex's local timeout. A login that is refused with the requested scopes is
+retried once without them. When the login succeeds, MCP runtimes are invalidated. Each finished
+login started by the app server waits for output capacity to send
+`mcpServer/oauthLogin/completed` with `threadId` and `loginId` null. The
+install reloads configuration before starting logins; if the reload fails, the previous
+configuration is used.
+
+`skills/list` with `forceReload` also clears the plugin cache (including featured plugin IDs), so
+roots contributed by a changed plugin manifest are re-read. Each cwd is read through the default
+environment's filesystem.
+
+Host-only skill catalogs in loaded coding threads enter model history as developer messages.
+A changed catalog appends one message and leaves earlier catalog messages in place. As in Codex,
+a change found when a turn starts is recorded before the turn's prompt: the app server records it
+in the idle thread's history before submitting the turn. A change found between model calls is
+recorded by the catalog's context processor at the end of history. Both compare the catalog
+message retained in model-visible history, which adapts Codex's world-state snapshot. A turn that
+overrides the model renders at turn start with the previous model's budget; its first model call
+records any difference. Codex's Host skills update notices are ported: an emptied catalog is
+announced as having no Host skills, and a catalog hidden by `include_instructions = false` is
+announced as not listed automatically. Codex's omitted-skills notice is ported too; a Host-only
+catalog cut entirely by the budget still renders its empty Core listing, as in Codex.
+
+`mcpServerStatus/list` reloads global or thread config and uses a request-owned connection set
+to discover current information. The thread's published connection status is reported only for a
+server whose published connection identity and enablement match the requested configuration, as
+Codex compares the published server with the requested one. Failing to close the request-owned
+connections is logged and does not fail the listing. Named thread queries do not first apply a
+pending refresh as Codex's `refresh_mcp_if_dirty` does: Rusty Agent has no dirty flag, and
+configuration changes reach the thread through its refresh subscriptions. Named thread queries reuse their published connection. Thread-wide
+queries reapply current host configuration and requirements to the executor's last resolved
+declarations and reuse matching executor connections. Executor discovery stays with the thread's
+refresh path, so a status request cannot make a recovering executor block unrelated turns.
+Standalone servers configured with only an MCP control continue to report their live inventory,
+including runtime toggles and retries.
+
+`ra_protocol::server` exposes `PluginInstallNotifications` for install-time OAuth completions.
+`PluginManagement` gains defaulted `subscribe_skills_changes`, `install_with_notifications`
+and `discover_mcp_status`; `ThreadProductRuntime` gains defaulted `discover_mcp_status`.
+`SkillsNsCapability::with_catalog_history` selects history delivery, and
+`SkillsNsCapability::catalog_history_update` renders the update a host records before a turn's
+prompt. `SkillsNsCapability::without_catalog_instructions` and
+`SkillCatalogPromptConfig::with_include_instructions` carry Codex's `skills.include_instructions`.
+The app server does not apply `[skills]` settings from `config.toml` to the host's catalog
+configuration; an embedding host sets them through `SkillCatalogPromptConfig`.

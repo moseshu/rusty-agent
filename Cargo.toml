@@ -45,6 +45,7 @@ ra-login = { path = "crates/ra-login", version = "0.3.0" }
 ra-executor = { path = "crates/ra-executor", version = "0.3.0" }
 ra-executor-protocol = { path = "crates/ra-executor-protocol", version = "0.3.0" }
 ra-filesystem = { path = "crates/ra-filesystem", version = "0.3.0" }
+ra-file-watcher = { path = "crates/ra-file-watcher", version = "0.3.0" }
 ra-config = { path = "crates/ra-config", version = "0.3.0" }
 rusty-agent = { path = "crates/rusty-agent", version = "0.3.0" }
 # --- 内部 crate ---
@@ -149,6 +150,7 @@ dirs = "6"
 thiserror = "2"
 anyhow = "1"
 tracing = "0.1"
+notify = "8.2.0"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tree-sitter = "0.25"
 tree-sitter-bash = "0.25.1"

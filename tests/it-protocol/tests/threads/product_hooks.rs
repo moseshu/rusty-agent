@@ -656,6 +656,28 @@ mod fields;
 mod plugin_reconcile;
 #[path = "product_hooks/refresh.rs"]
 mod refresh;
+#[path = "product_hooks/skills_watcher.rs"]
+mod skills_watcher;
+
+fn latest_skill_catalog(request: &ra_core::model::ModelRequest) -> &str {
+    use ra_core::item::{ContentBlock, MessageRole, ModelInputItem};
+    request
+        .input()
+        .iter()
+        .rev()
+        .find_map(|item| {
+            let ModelInputItem::Message(message) = item else {
+                return None;
+            };
+            let [ContentBlock::Text(text)] = message.content() else {
+                return None;
+            };
+            (message.role() == MessageRole::Developer
+                && text.text().starts_with("<skills_instructions>"))
+            .then_some(text.text())
+        })
+        .unwrap_or_default()
+}
 
 #[path = "product_hooks/closeout.rs"]
 mod closeout;

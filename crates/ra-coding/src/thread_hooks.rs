@@ -22,7 +22,10 @@ use futures::FutureExt;
 use futures::future::BoxFuture;
 use ra_config::Feature;
 use ra_core::session::SessionId;
-use ra_protocol::server::{ThreadProductBinding, ThreadProductRuntime};
+use ra_protocol::{
+    frame::JsonRpcErrorObject,
+    server::{ThreadProductBinding, ThreadProductRuntime},
+};
 use ra_runtime::thread::ThreadEvent;
 
 use crate::config::{Config, ConfigBuilder};
@@ -256,6 +259,11 @@ impl CodingThreadHooks {
         };
         let hooks = Self::build(&config, host, thread_id, discovery, role).await?;
         if let Some(plugins) = plugins {
+            // Codex registers a loaded thread's skill roots when its listener attaches and
+            // releases them when the thread unloads.
+            let skills_watch = plugins
+                .register_thread_skill_roots(&config, &manager, environments)
+                .await;
             let refresh = Arc::new(ThreadConfigRefresh::new(
                 config,
                 generation,
@@ -265,6 +273,7 @@ impl CodingThreadHooks {
                 mcp,
                 executor_mcp,
             ));
+            refresh.hold_skills_watch(skills_watch);
             hooks.bind_refresh(Arc::clone(&refresh));
             host.bind_thread_config(refresh);
         }
@@ -486,6 +495,19 @@ impl ThreadProductRuntime for CodingThreadHooks {
 
     fn mcp_runtime(&self) -> Option<Arc<dyn ra_protocol::server::McpRuntimeControl>> {
         self.executor.mcp_runtime()
+    }
+
+    async fn discover_mcp_status(
+        &self,
+        server_name: Option<&str>,
+        full: bool,
+    ) -> Option<Result<Vec<ra_protocol::server::protocol::McpServerStatus>, JsonRpcErrorObject>>
+    {
+        Box::pin(self.refresh.get()?.discover_mcp_status(server_name, full))
+            .await
+            .map(|result| {
+                result.map_err(|error| JsonRpcErrorObject::internal_error(error.to_string()))
+            })
     }
 
     async fn activate_turn(&self) {

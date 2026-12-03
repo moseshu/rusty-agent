@@ -981,6 +981,7 @@ impl Capability for SkillsCapability {
 /// Catalogs share a metadata budget and resolve after run binding, using per-run source caches.
 #[derive(Clone)]
 pub struct SkillsNsCapability {
+    catalog_in_history: bool,
     tools: Vec<Arc<dyn Tool>>,
     catalog_prompt: Option<crate::skills_ns::SkillCatalogPrompt>,
     required_skills: Vec<(String, Vec<String>)>,
@@ -1043,6 +1044,7 @@ impl SkillsNsCapability {
         Ok(Self {
             tools: bundle.tools,
             catalog_prompt: bundle.prompt,
+            catalog_in_history: false,
             required_skills: Vec::new(),
         })
     }
@@ -1072,6 +1074,42 @@ impl SkillsNsCapability {
             std::collections::BTreeMap::new(),
             0,
         )
+    }
+
+    /// Publishes the catalog as a developer history item whenever its rendered contents change.
+    #[must_use]
+    pub const fn with_catalog_history(mut self) -> Self {
+        self.catalog_in_history = true;
+        self
+    }
+
+    /// Omits the skill catalog, as Codex does when `skills.include_instructions` is off.
+    /// Explicit skill mentions still resolve; a catalog already recorded in history is replaced
+    /// by Codex's notice that Host skills are not listed automatically.
+    #[must_use]
+    pub fn without_catalog_instructions(mut self) -> Self {
+        if let Some(prompt) = &mut self.catalog_prompt {
+            prompt.exclude_instructions();
+        }
+        self
+    }
+
+    /// The catalog message a host records before a turn's prompt, when the catalog retained in
+    /// `history` is out of date: Codex's world-state update at turn start.
+    ///
+    /// Returns `None` unless the catalog is published into history (see
+    /// [`Self::with_catalog_history`]). `run_id` scopes the catalog sources' per-run caches.
+    pub async fn catalog_history_update(
+        &self,
+        run_id: &ra_core::state::RunId,
+        history: &[ra_core::item::ModelInputItem],
+    ) -> Option<ra_core::item::Message> {
+        if !self.catalog_in_history {
+            return None;
+        }
+        let mut prompt = self.catalog_prompt.clone()?;
+        prompt.bind(run_id);
+        prompt.history_update(history).await
     }
 
     /// Supplies the resolved context window from the host's model catalog at binding time.
@@ -1165,7 +1203,20 @@ impl Capability for SkillsNsCapability {
         Ok(Some(Arc::new(bound)))
     }
 
+    fn context_processor(&self) -> Option<&dyn ra_core::capability::ContextProcessor> {
+        if self.catalog_in_history {
+            self.catalog_prompt
+                .as_ref()
+                .map(|prompt| prompt as &dyn ra_core::capability::ContextProcessor)
+        } else {
+            None
+        }
+    }
+
     async fn instructions(&self) -> Result<Option<PromptSection>> {
+        if self.catalog_in_history {
+            return Ok(None);
+        }
         let Some(prompt) = &self.catalog_prompt else {
             return Ok(None);
         };

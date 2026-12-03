@@ -27,6 +27,7 @@ members = [
     "it-paths",
     "it-config",
     "it-filesystem",
+    "it-file-watcher",
     "it-executor-protocol",
     "it-http",
     "it-aws-auth",

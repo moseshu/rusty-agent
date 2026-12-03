@@ -202,10 +202,7 @@ async fn reconcile_reports_workspace_install_version_enablement_and_removal() {
         assert_eq!(logged(&hook_log).len(), executions);
         let request = home.script.last_request();
         assert_eq!(
-            request
-                .system_instructions()
-                .unwrap_or_default()
-                .contains("Example skill."),
+            latest_skill_catalog(&request).contains("Example skill."),
             visible,
         );
         assert_eq!(
@@ -377,12 +374,7 @@ async fn catalog_sync_refreshes_threads_while_hook_trust_waits_for_config_queue(
         .run_turn(&mut client, &thread, "use the new bundle")
         .await;
     let request = home.script.last_request();
-    assert!(
-        request
-            .system_instructions()
-            .unwrap_or_default()
-            .contains("Example skill.")
-    );
+    assert!(latest_skill_catalog(&request).contains("Example skill."));
     assert!(
         request.tools().iter().any(|tool| {
             tool.namespace() == Some("mcp__example") && tool.name() == "reload_probe"

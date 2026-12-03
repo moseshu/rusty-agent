@@ -122,6 +122,14 @@ pub(crate) fn product_mcp_servers_with_owner(
     }
 }
 
+pub(super) fn http_origin(config: &ProductServerConfig) -> Option<String> {
+    let McpServerTransportConfig::StreamableHttp { url, .. } = &config.transport else {
+        return None;
+    };
+    let url = url::Url::parse(url).ok()?;
+    matches!(url.scheme(), "http" | "https").then(|| url.origin().ascii_serialization())
+}
+
 fn product_mcp_server(
     name: &str,
     server: &ResolvedMcpServer,
@@ -451,7 +459,15 @@ pub(super) fn login_helper_params(
     local_process_cwd: &Path,
     http_client_factory: &ra_http::HttpClientFactory,
 ) -> Option<McpHttpParams> {
-    let config = server.config();
+    config_login_helper_params(server.config(), local_process_cwd, http_client_factory)
+}
+
+/// The headers helper a local server's login sends its requests through, if it configures one.
+pub(crate) fn config_login_helper_params(
+    config: &ProductServerConfig,
+    local_process_cwd: &Path,
+    http_client_factory: &ra_http::HttpClientFactory,
+) -> Option<McpHttpParams> {
     let McpServerTransportConfig::StreamableHttp {
         url,
         bearer_token_env_var,

@@ -663,10 +663,23 @@ impl CodingHost {
                     )
                 };
                 capability.map(|capability| {
-                    crate::skills::SkillCatalogCapability::new(
+                    let history = self.thread_config.as_ref().filter(|_| {
+                        self.skill_tool_surface() == crate::skills::SkillToolSurface::Host
+                    });
+                    let capability = if history.is_some() {
+                        capability.with_catalog_history()
+                    } else {
+                        capability
+                    };
+                    let capability = crate::skills::SkillCatalogCapability::new(
                         capability,
                         self.skill_catalog_prompt.clone(),
-                    )
+                    );
+                    if let Some(refresh) = history {
+                        // The thread records catalog changes before each turn's prompt.
+                        refresh.set_turn_start_catalog(capability.clone());
+                    }
+                    capability
                 })
             })
             .transpose()

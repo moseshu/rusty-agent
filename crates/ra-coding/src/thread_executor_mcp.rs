@@ -69,7 +69,16 @@ impl ExecutorMcpSelection {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ExecutorMcpProjection {
+    Refresh,
+    Published,
+}
+
+type ExecutorDeclarations = HashMap<(String, String), Vec<(String, McpServerConfig)>>;
+
 pub(crate) struct ThreadMcpDiscovery {
+    executor_declarations: std::sync::Mutex<ExecutorDeclarations>,
     capabilities: Arc<ThreadCapabilityDiscovery>,
     direct_plugins: tokio::sync::Mutex<Vec<(SelectedCapabilityRoot, Option<DirectPluginMcp>)>>,
 }
@@ -84,6 +93,7 @@ impl ThreadMcpDiscovery {
     pub(crate) fn new(capabilities: Arc<ThreadCapabilityDiscovery>) -> Self {
         Self {
             capabilities,
+            executor_declarations: std::sync::Mutex::default(),
             direct_plugins: tokio::sync::Mutex::new(Vec::new()),
         }
     }
@@ -106,6 +116,7 @@ impl ThreadMcpDiscovery {
         catalog: ResolvedMcpCatalog,
         selection: &ExecutorMcpSelection,
         readiness: &ExecutorMcpReadiness,
+        projection: ExecutorMcpProjection,
     ) -> ResolvedMcpCatalog {
         let mut builder = catalog.to_builder();
         if !self.capabilities.isolated {
@@ -120,25 +131,24 @@ impl ThreadMcpDiscovery {
             .requirements()
             .mcp_servers
             .as_ref();
+        let executor_declarations = match projection {
+            ExecutorMcpProjection::Refresh => {
+                self.refresh_executor_declarations(selection, readiness)
+                    .await
+            }
+            ExecutorMcpProjection::Published => self
+                .executor_declarations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        };
         for selected in &selection.environments {
             let environment_id = &selected.environment_id;
-            if environment_id == LOCAL_ENVIRONMENT_ID || !readiness.is_ready(environment_id) {
-                continue;
-            }
-            let (Some(environment), Ok(cwd)) = (
-                self.capabilities.manager.get_environment(environment_id),
-                environment_path(&selected.cwd),
-            ) else {
+            let key = (environment_id.clone(), selected.cwd.as_str().to_owned());
+            let Some(servers) = executor_declarations.get(&key) else {
                 continue;
             };
-            let servers = match environment.discover_http_mcp_servers(cwd).await {
-                Ok(servers) => servers,
-                Err(error) => {
-                    tracing::warn!(%environment_id, %error, "failed to discover executor-local MCP servers");
-                    continue;
-                }
-            };
-            for (name, mut server) in servers {
+            for (name, mut server) in servers.iter().cloned() {
                 if name == "codex_apps"
                     || !server.is_local_environment()
                     || catalog.server(&name).is_some_and(|existing| {
@@ -188,6 +198,42 @@ impl ThreadMcpDiscovery {
                 McpEnvironmentAuthority::SelectedPluginsOnly
             }
         })
+    }
+
+    async fn refresh_executor_declarations(
+        &self,
+        selection: &ExecutorMcpSelection,
+        readiness: &ExecutorMcpReadiness,
+    ) -> ExecutorDeclarations {
+        let mut declarations = HashMap::new();
+        for selected in &selection.environments {
+            let environment_id = &selected.environment_id;
+            if environment_id == LOCAL_ENVIRONMENT_ID || !readiness.is_ready(environment_id) {
+                continue;
+            }
+            let (Some(environment), Ok(cwd)) = (
+                self.capabilities.manager.get_environment(environment_id),
+                environment_path(&selected.cwd),
+            ) else {
+                continue;
+            };
+            match environment.discover_http_mcp_servers(cwd).await {
+                Ok(servers) => {
+                    declarations.insert(
+                        (environment_id.clone(), selected.cwd.as_str().to_owned()),
+                        servers,
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(%environment_id, %error, "failed to discover executor-local MCP servers");
+                }
+            }
+        }
+        self.executor_declarations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone_from(&declarations);
+        declarations
     }
 
     async fn register_plugins(

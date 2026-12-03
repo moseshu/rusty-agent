@@ -1672,6 +1672,11 @@ impl PluginsManager {
 
     pub fn clear_cache(&self) {
         self.clear_loaded_plugins_cache();
+        let mut featured_plugin_ids_cache = match self.featured_plugin_ids_cache.write() {
+            Ok(cache) => cache,
+            Err(err) => err.into_inner(),
+        };
+        *featured_plugin_ids_cache = None;
     }
     fn clear_loaded_plugins_cache(&self) {
         let mut cache = self

@@ -31,6 +31,7 @@ use ra_protocol::frame::JsonRpcErrorObject;
 use std::collections::BTreeMap;
 use std::{
     io,
+    path::PathBuf,
     sync::{Arc, RwLock, Weak},
 };
 use tokio::sync::{Mutex, watch};
@@ -332,6 +333,11 @@ pub struct PluginServices {
     executor_environments: tokio::sync::OnceCell<Arc<ra_executor::EnvironmentManager>>,
     // The host startup configuration the shared executor environments are built from.
     executor_environment_source: RwLock<Option<Arc<crate::config::ConfigBuilder>>>,
+    // Advanced when watched skill roots change on disk; forwarded as `skills/changed`.
+    skills_changes: watch::Sender<u64>,
+    // Started on first use, from an async context, and stopped when these services drop.
+    skills_watcher: std::sync::OnceLock<Arc<crate::skills::SkillsWatcher>>,
+    skills_watch_throttle: std::sync::Mutex<std::time::Duration>,
 }
 impl PluginServices {
     pub fn new(config_manager: PluginConfigManager, skills: Arc<HostSkillsService>) -> Arc<Self> {
@@ -370,11 +376,66 @@ impl PluginServices {
             api_key_model_discovery: ApiKeyModelDiscovery::default(),
             executor_environments: tokio::sync::OnceCell::new(),
             executor_environment_source: RwLock::new(None),
+            skills_changes: watch::channel(0).0,
+            skills_watcher: std::sync::OnceLock::new(),
+            skills_watch_throttle: std::sync::Mutex::new(
+                crate::skills::SKILLS_WATCHER_THROTTLE_INTERVAL,
+            ),
         })
     }
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
     }
+    /// Advances whenever watched skill roots change on disk, after the skill cache is cleared.
+    /// The protocol server forwards each advance as `skills/changed`.
+    pub fn subscribe_skills_changes(&self) -> watch::Receiver<u64> {
+        self.skills_changes.subscribe()
+    }
+
+    /// Sets how long skill-root changes coalesce; only takes effect before the watcher starts.
+    #[cfg(feature = "test-api")]
+    #[doc(hidden)]
+    pub fn set_skills_watch_throttle_for_test(&self, interval: std::time::Duration) {
+        *self
+            .skills_watch_throttle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = interval;
+    }
+
+    /// The skills watcher shared by these services, as Codex's app server keeps one per process.
+    pub(crate) fn skills_watcher(&self) -> &Arc<crate::skills::SkillsWatcher> {
+        self.skills_watcher.get_or_init(|| {
+            let throttle = *self
+                .skills_watch_throttle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            crate::skills::SkillsWatcher::new(
+                Arc::clone(&self.skills),
+                self.config_manager.home(),
+                self.skills_changes.clone(),
+                throttle,
+            )
+        })
+    }
+
+    /// Watches a loaded thread's skill roots while the returned registration lives.
+    pub(crate) async fn register_thread_skill_roots(
+        &self,
+        config: &crate::config::Config,
+        environment_manager: &ra_executor::EnvironmentManager,
+        environments: &[ra_protocol::server::protocol::TurnEnvironmentParams],
+    ) -> ra_file_watcher::WatchRegistration {
+        self.skills_watcher()
+            .register_thread_config(
+                config,
+                &self.skills,
+                &self.plugins,
+                environment_manager,
+                environments,
+            )
+            .await
+    }
+
     pub fn effective_plugins_changed_callback(self: &Arc<Self>) -> EffectivePluginsChangedCallback {
         let weak: Weak<Self> = Arc::downgrade(self);
         Arc::new(move |_| {
@@ -463,6 +524,19 @@ impl PluginServices {
             .send_modify(|generation| *generation = generation.wrapping_add(1));
     }
 
+    /// What a successful MCP OAuth login started by these services invalidates; it holds only
+    /// the invalidation channels, so it never keeps the services alive.
+    fn mcp_runtime_invalidation(&self) -> crate::mcp::oauth::OAuthLoginInvalidation {
+        let thread_changes = self.thread_changes.clone();
+        let mcp_runtime_changes = self.mcp_runtime_changes.clone();
+        Arc::new(move || {
+            thread_changes.send_modify(|generation| {
+                generation.mcp = generation.mcp.wrapping_add(1);
+            });
+            mcp_runtime_changes.send_modify(|generation| *generation = generation.wrapping_add(1));
+        })
+    }
+
     /// What a successful MCP OAuth login invalidates; holds the services weakly.
     pub(crate) fn oauth_login_invalidation(
         self: &Arc<Self>,
@@ -514,6 +588,58 @@ impl PluginServices {
     ) -> PluginLoadOutcome<McpServerConfig> {
         self.plugins.plugins_for_config(input).await
     }
+    /// Skill snapshots for `skills/list`, one per requested cwd in request order.
+    ///
+    /// As in Codex, every cwd shares one request-scoped view of host roots, project roots are
+    /// read through `fs` (the default executor environment's filesystem; none skips them), and
+    /// `force_reload` bypasses the per-cwd cache. A relative cwd resolves against the server's
+    /// working directory.
+    pub async fn skills_for_cwds(
+        &self,
+        cwds: Vec<PathBuf>,
+        force_reload: bool,
+        fs: Option<Arc<dyn ExecutorFileSystem>>,
+    ) -> Vec<(PathBuf, io::Result<HostSkillsSnapshot>)> {
+        const SKILLS_LIST_CWD_CONCURRENCY: usize = 5;
+        if force_reload {
+            self.plugins.clear_cache();
+            self.skills.clear_cache();
+        }
+        let request = self.skills.for_request();
+        let request = &request;
+        let mut data = futures::stream::iter(cwds.into_iter().enumerate())
+            .map(|(index, cwd)| {
+                let fs = fs.clone();
+                async move {
+                    let snapshot = Box::pin(async {
+                        let absolute = AbsolutePathBuf::from_absolute_path(&cwd)?;
+                        let config = self.config_manager.load_for_cwd(absolute).await?;
+                        let input = config.plugins_config_input();
+                        let plugins = self.plugins.plugins_for_config(&input).await;
+                        let skills_input = HostSkillsLoadInput::new(
+                            config.cwd.clone(),
+                            plugins.effective_plugin_skill_roots(),
+                            config.config_layer_stack.clone(),
+                        )
+                        .with_plugin_skill_snapshots(
+                            self.plugins.plugin_skill_snapshots_for_config(&input),
+                        );
+                        Ok(request
+                            .snapshot_for_cwd(&skills_input, force_reload, fs)
+                            .await)
+                    })
+                    .await;
+                    (index, cwd, snapshot)
+                }
+            })
+            .buffer_unordered(SKILLS_LIST_CWD_CONCURRENCY)
+            .collect::<Vec<_>>()
+            .await;
+        data.sort_unstable_by_key(|(index, _, _)| *index);
+        data.into_iter()
+            .map(|(_, cwd, snapshot)| (cwd, snapshot))
+            .collect()
+    }
     pub async fn snapshot(&self, cwd: AbsolutePathBuf) -> io::Result<PluginSnapshot> {
         let config = Arc::new(self.config_manager.load_for_cwd(cwd).await?);
         self.snapshot_for_config(config).await
@@ -546,7 +672,15 @@ impl PluginServices {
         &self,
         request: PluginInstallRequest,
     ) -> Result<PluginInstallOutcome, super::PluginInstallError> {
-        let _write = self.writes.lock().await;
+        Box::pin(self.install_with_notifications(request, None)).await
+    }
+
+    pub(super) async fn install_with_notifications(
+        &self,
+        request: PluginInstallRequest,
+        notifications: Option<ra_protocol::server::PluginInstallNotifications>,
+    ) -> Result<PluginInstallOutcome, super::PluginInstallError> {
+        let write = self.writes.lock().await;
         let config = self
             .config_manager
             .load_for_cwd(
@@ -560,11 +694,44 @@ impl PluginServices {
             )
             .await
             .map_err(|err| super::PluginInstallError::Config(anyhow::Error::new(err)))?;
+        let config_cwd = config.cwd.clone();
         let outcome = self
             .plugins
             .install_plugin(&config.config_layer_stack, request)
             .await?;
+        let config = match self.config_manager.load_for_cwd(config_cwd).await {
+            Ok(reloaded_config) => reloaded_config,
+            Err(err) => {
+                tracing::warn!(
+                    "failed to reload config after plugin install, using current config: {err:?}"
+                );
+                config
+            }
+        };
         self.reload_user_config().await;
+        drop(write);
+
+        // Codex starts a silent login for each of the plugin's MCP servers that supports OAuth.
+        let plugin_mcp_servers = super::loader::load_configured_plugin_mcp_servers(
+            outcome.installed_path.as_path(),
+            &outcome.plugin_id,
+            &config.config_layer_stack,
+            config.home.as_path(),
+        )
+        .await;
+        if !plugin_mcp_servers.is_empty() {
+            let redirect_mode =
+                crate::mcp::oauth::plugin_redirect_mode(outcome.installed_path.as_path());
+            crate::mcp::oauth::start_plugin_mcp_oauth_logins(
+                &config,
+                &outcome.plugin_id.as_key(),
+                plugin_mcp_servers,
+                redirect_mode,
+                self.mcp_runtime_invalidation(),
+                notifications,
+            )
+            .await;
+        }
         Ok(outcome)
     }
     pub async fn uninstall(&self, id: String) -> Result<(), super::PluginUninstallError> {

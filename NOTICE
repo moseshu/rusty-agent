@@ -205,7 +205,7 @@ local upstream checkouts used for the port; each file lists its original source.
 | `crates/ra-tools/src/skills_ns/list.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/tools/list.rs |
 | `crates/ra-tools/src/skills_ns/read.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/tools/read.rs |
 | `crates/ra-tools/src/skills_ns/catalog_prompt.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/catalog_prompt.rs; fragments.rs; codex-rs/context-fragments/src/fragment.rs |
-| `crates/ra-tools/src/skills_ns/prompt.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/extension.rs; world_state_catalogs.rs |
+| `crates/ra-tools/src/skills_ns/prompt.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/extension.rs; world_state_catalogs.rs; world_state.rs |
 | `crates/ra-core/src/session/contextual.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/lib.rs::is_skill_prompt_fragment; codex-rs/context-fragments/src/fragment.rs::matches_marked_text; codex-rs/core/src/context/contextual_user_message.rs |
 | `crates/ra-tools/src/skills_ns/mentions.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/mentions.rs |
 | `crates/ra-tools/src/skills_ns/selection.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/selection.rs |
@@ -1192,6 +1192,18 @@ existing upstream attribution and licensing.
 | `tests/it-protocol/tests/threads/product_hooks/payload_acceptance.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core/src/tools/handlers/unified_exec_tests.rs; codex-rs/core/src/tools/registry_tests.rs (hook payloads) |
 | `tests/it-protocol/tests/threads/product_hooks/manual_compaction.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core/tests/suite/compact.rs; codex-rs/app-server/tests/suite/v2/compaction.rs (manual compaction hooks and protocol) |
 | `tests/it-protocol/tests/threads/product_hooks/stdin_permission.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core/src/unified_exec/stdin_approval.rs; codex-rs/core/src/tools/approvals.rs (WriteStdin permission request payload) |
+| `crates/ra-file-watcher/src/lib.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/file-watcher/src/lib.rs |
+| `tests/it-file-watcher/tests/file_watcher.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/file-watcher/src/file_watcher_tests.rs |
+| `crates/ra-coding/src/skills/watcher.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/app-server/src/skills_watcher.rs |
+| `crates/ra-coding/src/mcp/oauth/plugin_install.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/app-server/src/request_processors/plugins.rs (start_plugin_mcp_oauth_logins and the plugin redirect mode) |
+| `tests/it-coding/tests/plugin_install_mcp_oauth.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/app-server/tests/suite/v2/plugin_install.rs (MCP OAuth after install cases) |
+| `tests/it-coding/tests/skills_list_wire.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/app-server/tests/suite/v2/skills_list.rs |
+| `tests/it-coding/tests/config_requirements_wire.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/app-server/tests/suite/v2/config_requirements_in_app_browser.rs; config_requirements_browser_use_tests.rs; config_requirements_application.rs; config_model_provider_requirements_tests.rs |
+| `tests/it-coding/tests/config_rpc_wire.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/app-server/tests/suite/v2/config_rpc.rs |
+| `tests/it-coding/tests/marketplace_wire.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/app-server/tests/suite/v2/marketplace_remove.rs; marketplace_upgrade.rs |
+| `tests/it-coding/tests/plugin_rpc_wire.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/app-server/tests/suite/v2/plugin_install.rs; plugin_list.rs; plugin_read.rs |
+| `tests/it-protocol/tests/threads/product_hooks/refresh/mcp_server_status.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/app-server/tests/suite/v2/mcp_server_status.rs (status listing cases) |
+| `tests/it-protocol/tests/threads/product_hooks/skills_watcher.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/app-server/tests/suite/v2/skills_list.rs (skills/changed watcher cases); host_skills.rs |
 
 The retry safety boundary, unsafe-replay approval, one-based attempt numbering and retry-advice
 timing in crates/ra-runtime/src/runner.rs, the adapter-retry coordination in

@@ -22,7 +22,8 @@ use crate::{
     mcp::{CodingMcpRuntime, RuntimeMcpPlan},
     plugins::{PluginConfigManager, PluginServices, PluginSnapshot},
     thread_executor_mcp::{
-        ExecutorMcpReadiness, ExecutorMcpSelection, StartupRetry, ThreadMcpDiscovery,
+        ExecutorMcpProjection, ExecutorMcpReadiness, ExecutorMcpSelection, StartupRetry,
+        ThreadMcpDiscovery,
     },
     thread_hooks::build_hooks_config,
 };
@@ -67,6 +68,10 @@ pub(crate) struct ThreadConfigRefresh {
     discovery: Option<ThreadMcpDiscovery>,
     executor_changes: watch::Sender<()>,
     loaded_thread: Mutex<Option<(SessionId, ra_runtime::thread::WeakAgentThread)>>,
+    // Watches this thread's skill roots for as long as the thread stays loaded.
+    skills_watch: Mutex<ra_file_watcher::WatchRegistration>,
+    // The Host skill catalog whose changes are recorded before each turn's prompt.
+    turn_start_catalog: Mutex<Option<crate::skills::SkillCatalogCapability>>,
     state: tokio::sync::Mutex<RefreshState>,
 }
 
@@ -107,6 +112,8 @@ impl ThreadConfigRefresh {
             discovery,
             executor_changes,
             loaded_thread: Mutex::new(None),
+            skills_watch: Mutex::new(ra_file_watcher::WatchRegistration::default()),
+            turn_start_catalog: Mutex::new(None),
             state: tokio::sync::Mutex::new(RefreshState {
                 config,
                 generation,
@@ -124,6 +131,22 @@ impl ThreadConfigRefresh {
 
     pub(crate) fn subscribe_executor_changes(&self) -> watch::Receiver<()> {
         self.executor_changes.subscribe()
+    }
+
+    /// Holds the skill-root watch registered for this thread.
+    pub(crate) fn hold_skills_watch(&self, registration: ra_file_watcher::WatchRegistration) {
+        *self
+            .skills_watch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = registration;
+    }
+
+    /// Selects the catalog whose changes [`Self::activate_turn`] records.
+    pub(crate) fn set_turn_start_catalog(&self, catalog: crate::skills::SkillCatalogCapability) {
+        *self
+            .turn_start_catalog
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(catalog);
     }
 
     pub(crate) fn register(self: &Arc<Self>) {
@@ -187,6 +210,7 @@ impl ThreadConfigRefresh {
             Some(&owner),
             remote_mcp.as_deref(),
             discovery.map(|mcp| (&mcp.discovery, &mcp.selection, &mcp.readiness)),
+            ExecutorMcpProjection::Refresh,
         )
         .await;
         let naming = if config.prefix_mcp_tool_names() {
@@ -200,6 +224,71 @@ impl ThreadConfigRefresh {
             Some(owner),
             remote_mcp,
         )
+    }
+
+    /// Collects current status without publishing configuration into the live thread.
+    pub(crate) async fn discover_mcp_status(
+        &self,
+        name: Option<&str>,
+        full: bool,
+    ) -> Option<ra_core::error::Result<Vec<ra_protocol::server::protocol::McpServerStatus>>> {
+        use ra_protocol::server::McpRuntimeControl;
+        let live = self.mcp.as_deref()?;
+        if let Some(name) = name {
+            // Codex uses the thread's published runtime for a named-server request.
+            let statuses = if live
+                .get_mcp_status()
+                .iter()
+                .any(|status| status.name() == name)
+            {
+                vec![live.inventory(name, full).await]
+            } else {
+                Vec::new()
+            };
+            return Some(Ok(statuses));
+        }
+        let (layer_stack, selection) = {
+            let state = self.state.lock().await;
+            (
+                state.config.config_layer_stack.clone(),
+                state.selection.clone(),
+            )
+        };
+        let mut config = match self
+            .builder
+            .clone()
+            .build_with_session_layers(&layer_stack)
+            .await
+        {
+            Ok(config) => config,
+            Err(error) => {
+                return Some(Err(ra_core::error::Error::config(format!(
+                    "failed to reload config: {error}"
+                ))));
+            }
+        };
+        self.plugins
+            .config_manager
+            .apply_runtime_feature_enablement(&mut config.features, &config.config_layer_stack);
+        let readiness = self
+            .discovery
+            .as_ref()
+            .map(|discovery| ExecutorMcpReadiness::capture(discovery, &selection));
+        let discovery = self
+            .discovery
+            .as_ref()
+            .zip(readiness.as_ref())
+            .map(|(discovery, readiness)| (discovery, &selection, readiness));
+        let plan = mcp_plan(
+            &config,
+            &self.plugins,
+            None,
+            live.remote_mcp.as_deref(),
+            discovery,
+            ExecutorMcpProjection::Published,
+        )
+        .await;
+        Some(crate::mcp::discover_status(plan, Some(live), None, full).await)
     }
 
     pub(crate) async fn close(&self) {
@@ -251,6 +340,7 @@ impl ThreadConfigRefresh {
             mcp.elicitation_owner.as_ref(),
             mcp.remote_mcp.as_deref(),
             Some((discovery, &selection, &readiness)),
+            ExecutorMcpProjection::Refresh,
         )
         .await;
         if let Err(error) = Box::pin(mcp.replace_mcp_servers_with(plan, |publish| {
@@ -279,6 +369,45 @@ impl ThreadConfigRefresh {
                 .await;
         }
         self.reconcile(true).await;
+        self.record_turn_start_catalog().await;
+    }
+
+    /// Records a changed Host skill catalog in the idle thread's history, ahead of the prompt
+    /// the turn is about to record: Codex's world-state update at turn start. Changes found
+    /// between model calls are recorded by the catalog's context processor.
+    async fn record_turn_start_catalog(&self) {
+        let Some(catalog) = self
+            .turn_start_catalog
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        else {
+            return;
+        };
+        let Some(thread) = self
+            .loaded_thread
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|(_, thread)| thread.upgrade())
+        else {
+            return;
+        };
+        if thread.is_running() {
+            return;
+        }
+        // Settings a turn submission overrides are installed after activation, so a turn that
+        // switches models renders here with the previous model's budget; its first model call
+        // then records any difference.
+        let model = thread.resolved_model_name(&thread.run_config());
+        match catalog
+            .turn_start_update(model.as_deref(), &thread.history())
+            .await
+        {
+            Ok(Some(message)) => thread.inject_context(vec![message]).await,
+            Ok(None) => {}
+            Err(error) => tracing::warn!(%error, "failed to render the Host skill catalog"),
+        }
     }
 
     async fn executor_selection_for_turn(&self) -> Option<(ExecutorMcpSelection, bool)> {
@@ -309,6 +438,10 @@ impl ThreadConfigRefresh {
         Box::pin(self.reconcile_locked(&mut state, activate)).await;
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Thread config, hooks and MCP publish together."
+    )]
     async fn reconcile_locked(&self, state: &mut RefreshState, activate: bool) {
         let mut generation = self.plugins.thread_config_generation();
         for attempt in 0..4 {
@@ -362,6 +495,7 @@ impl ThreadConfigRefresh {
                             .as_ref()
                             .zip(readiness.as_ref())
                             .map(|(discovery, readiness)| (discovery, &state.selection, readiness)),
+                        ExecutorMcpProjection::Refresh,
                     )
                     .await,
                 )),
@@ -469,6 +603,7 @@ async fn mcp_plan(
         &ExecutorMcpSelection,
         &ExecutorMcpReadiness,
     )>,
+    projection: ExecutorMcpProjection,
 ) -> RuntimeMcpPlan {
     let plugin_config = config.plugin_runtime_config();
     let outcome = plugins
@@ -478,7 +613,14 @@ async fn mcp_plan(
     let catalog = match discovery {
         Some((discovery, selection, readiness)) => {
             discovery
-                .project(config, &plugin_config, catalog, selection, readiness)
+                .project(
+                    config,
+                    &plugin_config,
+                    catalog,
+                    selection,
+                    readiness,
+                    projection,
+                )
                 .await
         }
         None => catalog,
