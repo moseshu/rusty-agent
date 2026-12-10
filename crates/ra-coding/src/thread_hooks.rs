@@ -177,10 +177,7 @@ impl CodingThreadHooks {
         host: &mut CodingHost,
         thread_id: SessionId,
         generation: ThreadConfigGeneration,
-        policy: Option<(
-            &ra_protocol::server::protocol::ThreadPolicyOverrides,
-            &ra_protocol::server::SessionSource,
-        )>,
+        request: Option<&ra_protocol::server::ThreadFactoryRequest>,
         role: crate::hooks::HookThreadRole,
     ) -> anyhow::Result<Self> {
         use crate::thread_config::ThreadExecutorMcp;
@@ -189,6 +186,7 @@ impl CodingThreadHooks {
         };
         use ra_protocol::server::{InternalSessionSource, SessionSource};
 
+        let policy = request.map(|request| (request.policy(), request.session_source()));
         let plugins = host.plugin_services().cloned();
         let manager = Self::executor_manager(&config, &builder, plugins.as_ref()).await?;
         let environments = policy.and_then(|(policy, _)| policy.environments());
@@ -249,6 +247,9 @@ impl CodingThreadHooks {
                     plugins,
                     Some(Arc::clone(&manager)),
                     executor_mcp.as_ref(),
+                    request
+                        .map(|request| request.client_mcp_extensions().clone())
+                        .unwrap_or_default(),
                 )
                 .await?;
                 mcp.set_oauth_login_invalidation(plugins.oauth_login_invalidation());
@@ -311,13 +312,30 @@ impl CodingThreadHooks {
         &self,
         config: ra_runtime::runner::RunConfig,
     ) -> ra_runtime::runner::RunConfig {
+        self.install_hooks(config, true)
+    }
+
+    pub(crate) fn install_spawned(
+        &self,
+        config: ra_runtime::runner::RunConfig,
+    ) -> ra_runtime::runner::RunConfig {
+        self.install_hooks(config, false)
+    }
+
+    fn install_hooks(
+        &self,
+        config: ra_runtime::runner::RunConfig,
+        use_default_environments: bool,
+    ) -> ra_runtime::runner::RunConfig {
         let mut config = config;
         if let Some(mut settings) = config
             .app_context()
             .and_then(|value| value.downcast_ref::<crate::thread_settings::CodingThreadSettings>())
             .cloned()
         {
-            settings.environments = self.executor.default_environments();
+            if use_default_environments {
+                settings.environments = self.executor.default_environments();
+            }
             settings.executor_environments = Some(self.executor.manager());
             settings.thread_config_refresh = self.refresh.get().map(Arc::downgrade);
             settings.tool_hook_results = Some(self.runtime.tool_hook_results());
@@ -430,13 +448,23 @@ impl CodingThreadHooks {
     /// naming its own thread, the same feedback limits, and executor hooks of its own over the same
     /// environments. Built before the agent's rollout exists; see
     /// [`ProductHookRuntime::set_own_rollout`].
-    pub(crate) fn spawn_child(
+    pub(crate) async fn spawn_child(
         &self,
         session_id: SessionId,
         identity: crate::hooks::ChildHookIdentity,
         host: &CodingHost,
-    ) -> anyhow::Result<Self> {
-        let mcp_executor: Arc<dyn HookMcpExecutor> = match host.mcp_runtime() {
+        config: &ra_runtime::runner::RunConfig,
+    ) -> anyhow::Result<(Self, Option<Arc<crate::mcp::CodingMcpRuntime>>)> {
+        let refresh = self.refresh.get();
+        let spawned_mcp = match refresh {
+            Some(refresh) => Box::pin(refresh.build_spawned_mcp(&session_id, config)).await?,
+            None => None,
+        };
+        let mcp = spawned_mcp
+            .as_ref()
+            .map(|spawned| Arc::clone(&spawned.runtime));
+        let mcp_for_hooks = mcp.as_ref().or_else(|| host.mcp_runtime());
+        let mcp_executor: Arc<dyn HookMcpExecutor> = match mcp_for_hooks {
             Some(runtime) => Arc::new(CodingHookMcpExecutor::new(
                 Arc::clone(runtime),
                 session_id.clone(),
@@ -452,15 +480,19 @@ impl CodingThreadHooks {
             transcript_path: None,
         };
         let runtime = self.runtime.spawn_child(session, identity, mcp_executor)?;
-        let executor = self.executor.for_runtime(&runtime);
+        let executor = self.executor.for_runtime(&runtime, mcp_for_hooks.cloned());
         runtime.set_executor_hook_sources(executor.clone());
-        Ok(Self {
+        let hooks = Self {
             runtime,
             refresh: OnceLock::new(),
             refresh_task: Mutex::new(None),
             executor,
             startup_warnings: Mutex::new(Vec::new()),
-        })
+        };
+        if let Some((parent, spawned_mcp)) = refresh.zip(spawned_mcp) {
+            hooks.bind_refresh(spawned_mcp.refresh(parent, Arc::clone(hooks.runtime())));
+        }
+        Ok((hooks, mcp))
     }
 
     /// Forgets what was kept for the turn `turn_id`: its executor steps and the tool results no

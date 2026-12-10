@@ -661,3 +661,119 @@ async fn late_executor_uses_plugin_policy_published_while_it_was_pending() {
         "executor-demo@test"
     );
 }
+
+/// A stdio MCP server whose `probe` tool asks for a strict automated review of an empty form and
+/// returns the answer it received.
+fn configure_strict_review_server(home: &HooksHome) {
+    let script = home.path("strict_review.py");
+    std::fs::write(&script, r#"
+import json, sys
+def send(message):
+    message['jsonrpc'] = '2.0'
+    print(json.dumps(message), flush=True)
+for line in sys.stdin:
+    message = json.loads(line)
+    if 'id' not in message or 'method' not in message:
+        continue
+    method = message['method']
+    if method == 'initialize':
+        result = {'protocolVersion':'2025-11-25','capabilities':{'tools':{}},'serverInfo':{'name':'strict','version':'1'}}
+    elif method == 'tools/list':
+        result = {'tools':[{'name':'probe','inputSchema':{'type':'object','properties':{}}}]}
+    elif method == 'tools/call':
+        send({'id':'strict','method':'elicitation/create','params':{
+            'mode':'form','message':'Strict automated review',
+            '_meta':{'codex_strict_auto_review':True},
+            'requestedSchema':{'type':'object','properties':{}}}})
+        for answer in sys.stdin:
+            answer = json.loads(answer)
+            if answer.get('id') == 'strict' and 'method' not in answer:
+                break
+        result = {'content':[{'type':'text','text':'strict answer: ' + json.dumps(answer.get('result'), sort_keys=True)}]}
+    else:
+        result = {}
+    send({'id':message['id'],'result':result})
+"#).unwrap();
+    home.write_hooks(&format!(
+        "[features]\ndeferred_executor = true\n[mcp_servers.strict]\ncommand = \"python3\"\nargs = [{}]\n",
+        ra_config::TomlValue::String(script.to_string_lossy().into_owned()),
+    ));
+}
+
+async fn strict_review_answer(
+    home: &HooksHome,
+    server: &Server,
+    connection: &mut Connection,
+    environments: Value,
+) -> String {
+    let thread = timeout(
+        Duration::from_secs(4),
+        server.call(
+            connection,
+            "thread/start",
+            json!({
+                "environments":environments,
+                "approvalPolicy":"never",
+                "sandbox":"danger-full-access"
+            }),
+        ),
+    )
+    .await
+    .expect("thread start must finish with its executor pending")["thread"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    home.script
+        .push(Step::Respond(ModelResponse::new(vec![RunItem::new(
+            ItemId::new("strict-call"),
+            RunItemKind::ToolCall(
+                ToolCall::new(CallId::new("strict-call"), "probe", json!({}))
+                    .with_namespace("mcp__strict"),
+            ),
+        )])));
+    home.script.answer("done");
+    timeout(
+        Duration::from_secs(5),
+        server.run_turn(connection, &thread, "ask for a strict review"),
+    )
+    .await
+    .expect("the turn must finish while its executor is still pending");
+    let input = serde_json::to_string(home.script.last_request().input()).unwrap();
+    let start = input.find("strict answer: ").expect("the probe ran");
+    input[start..].to_owned()
+}
+
+// Codex's Full Access requires every selected environment to be ready with unrestricted
+// permissions. A remote environment still starting under the deferred executor is not, so its
+// thread's strict review is declined, while a thread that selects only the local environment gets
+// the automated approval.
+#[tokio::test]
+async fn strict_auto_review_requires_every_selected_environment_to_be_ready() {
+    let home = HooksHome::new();
+    configure_strict_review_server(&home);
+    let executor = LateExecutor::start(
+        TcpListener::bind("127.0.0.1:0").await.unwrap(),
+        RemoteMcpSource::LateReady,
+        false,
+    );
+    configure_environment(&home, &executor.url);
+    let (server, _) = server_with_plugins(&home).await;
+    let mut connection = server.connect(1).await;
+
+    let pending = strict_review_answer(
+        &home,
+        &server,
+        &mut connection,
+        json!([local(&home), remote()]),
+    )
+    .await;
+    assert!(
+        pending.contains("decline")
+            && pending.contains("Automated review of this operation failed"),
+        "{pending}"
+    );
+    let local_only =
+        strict_review_answer(&home, &server, &mut connection, json!([local(&home)])).await;
+    assert!(local_only.contains("auto_review"), "{local_only}");
+    assert!(!local_only.contains("decline"), "{local_only}");
+}

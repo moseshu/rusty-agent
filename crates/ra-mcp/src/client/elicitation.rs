@@ -1,4 +1,4 @@
-// Adapted from openai/codex (Apache-2.0) @ e58bf8f5233b51e7cd1679d947e3028c1ed91b06, modified.
+// Adapted from openai/codex (Apache-2.0) @ 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052, modified.
 //! MCP client-side elicitation and the connection-wide active clock.
 
 use std::{future::Future, sync::Arc, time::Duration};
@@ -7,20 +7,112 @@ use futures::future::BoxFuture;
 use rmcp::{
     ErrorData, RoleClient,
     model::{
-        ClientConfig, ClientResult, CustomResult, ElicitRequestParams, ElicitResult,
-        ElicitationAction, ElicitationCapability, FormElicitationCapability, MetaObject,
-        ProtocolVersion, RequestParamsMeta, ServerNotification, ServerRequest,
-        UrlElicitationCapability,
+        ClientConfig, ClientResult, CustomRequest, CustomResult, ElicitRequestParams, ElicitResult,
+        ElicitationAction, ElicitationCapability, ExtensionCapabilities, FormElicitationCapability,
+        MetaObject, ProtocolVersion, RequestMetaObject, RequestParamsMeta, ServerNotification,
+        ServerRequest, UrlElicitationCapability,
     },
     service::{NotificationContext, RequestContext, Service},
 };
-use serde::Serialize;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use tokio::{sync::watch, time::Instant};
+
+const MCP_ELICITATION_CREATE_METHOD: &str = "elicitation/create";
+const OPENAI_FORM_METHOD: &str = "openai/form";
+const OPENAI_ELICITATION_METHOD: &str = "openai/elicitation/create";
+const OPENAI_ELICITATION_EXTENSION_ID: &str = "openai/elicitation";
 
 /// Handles a server-originated request on an MCP connection.
 pub type SendElicitation =
-    Arc<dyn Fn(ElicitRequestParams) -> BoxFuture<'static, ElicitationResponse> + Send + Sync>;
+    Arc<dyn Fn(Elicitation) -> BoxFuture<'static, ElicitationResponse> + Send + Sync>;
+
+/// A server-originated request for user input: Codex's `Elicitation`.
+///
+/// Codex's `UserVerification` request belongs to its host-owned Apps service and is not carried.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum Elicitation {
+    /// A standard MCP `elicitation/create` request.
+    Mcp(ElicitRequestParams),
+    /// A legacy `openai/form` request, received only after advertising that extension.
+    OpenAiForm {
+        /// Optional request metadata.
+        meta: Option<Value>,
+        /// Question shown to the user.
+        message: String,
+        /// The schema for the requested input.
+        requested_schema: Value,
+    },
+    /// An `openai/elicitation/create` form request, received only after advertising the
+    /// extension's `form` mode.
+    OpenAiElicitationForm {
+        /// Optional request metadata.
+        meta: Option<Value>,
+        /// Question shown to the user.
+        message: String,
+        /// The schema for the requested input.
+        requested_schema: Value,
+    },
+}
+
+impl Elicitation {
+    /// The request's `_meta` object, if it has one.
+    #[must_use]
+    pub fn meta(&self) -> Option<&Map<String, Value>> {
+        match self {
+            Self::Mcp(request) => request.meta().map(|meta| &meta.0.0),
+            Self::OpenAiForm { meta, .. } | Self::OpenAiElicitationForm { meta, .. } => {
+                meta.as_ref().and_then(Value::as_object)
+            }
+        }
+    }
+
+    // RMCP lifts JSON-RPC `_meta` into the request context before invoking services.
+    fn restore_context_meta(&mut self, mut context_meta: RequestMetaObject) {
+        context_meta.remove("progressToken");
+        if context_meta.is_empty() {
+            return;
+        }
+        match self {
+            Self::Mcp(request) => request
+                .meta_mut()
+                .get_or_insert_default()
+                .extend(context_meta),
+            Self::OpenAiForm { meta, .. } | Self::OpenAiElicitationForm { meta, .. } => {
+                if let Some(meta) = meta
+                    .get_or_insert_with(|| Value::Object(Map::new()))
+                    .as_object_mut()
+                {
+                    meta.extend(context_meta.0.0);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "mode")]
+enum OpenAiElicitationRequestParams {
+    #[serde(rename = "form")]
+    Form(OpenAiFormRequestParams),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenAiFormRequestParams {
+    #[serde(rename = "_meta")]
+    meta: Option<Value>,
+    message: String,
+    requested_schema: Value,
+}
+
+fn request_params<T: serde::de::DeserializeOwned>(request: &CustomRequest) -> Result<T, ErrorData> {
+    request
+        .params_as::<T>()
+        .map_err(|error| ErrorData::invalid_params(error.to_string(), None))?
+        .ok_or_else(|| ErrorData::invalid_params("missing params", None))
+}
 
 /// The action and optional form content and metadata returned to an MCP server.
 #[derive(Serialize)]
@@ -143,9 +235,34 @@ impl Drop for PromptGuard<'_> {
 }
 
 pub(super) struct ElicitationClientService {
-    pub(super) info: ClientConfig,
-    pub(super) send: Option<SendElicitation>,
-    pub(super) pause: Option<PauseState>,
+    info: ClientConfig,
+    send: Option<SendElicitation>,
+    pause: Option<PauseState>,
+    supports_openai_form: bool,
+    supports_openai_elicitation_form: bool,
+}
+
+impl ElicitationClientService {
+    pub(super) fn new(
+        info: ClientConfig,
+        send: Option<SendElicitation>,
+        pause: Option<PauseState>,
+    ) -> Self {
+        let extensions = info.capabilities.extensions.as_ref();
+        let supports_openai_form =
+            extensions.is_some_and(|extensions| extensions.contains_key(OPENAI_FORM_METHOD));
+        let supports_openai_elicitation_form = extensions
+            .and_then(|extensions| extensions.get(OPENAI_ELICITATION_EXTENSION_ID))
+            .and_then(|settings| settings.get("form"))
+            .is_some_and(Value::is_object);
+        Self {
+            info,
+            send,
+            pause,
+            supports_openai_form,
+            supports_openai_elicitation_form,
+        }
+    }
 }
 
 impl Service<RoleClient> for ElicitationClientService {
@@ -169,36 +286,53 @@ impl Service<RoleClient> for ElicitationClientService {
         let (Some(send), Some(pause)) = (&self.send, &self.pause) else {
             return Service::<RoleClient>::handle_request(&self.info, request, context).await;
         };
-        let mut params = match request {
-            ServerRequest::ElicitRequest(request) => request.params,
-            ServerRequest::CustomRequest(request) if request.method == "elicitation/create" => {
-                let params = request
-                    .params
-                    .ok_or_else(|| ErrorData::invalid_params("missing params", None))?;
-                serde_json::from_value(params)
-                    .map_err(|error| ErrorData::invalid_params(error.to_string(), None))?
+        // Codex's extension methods always answer with the untyped result.
+        let (mut elicitation, typed) = match request {
+            ServerRequest::ElicitRequest(request) => (Elicitation::Mcp(request.params), true),
+            ServerRequest::CustomRequest(request)
+                if request.method == MCP_ELICITATION_CREATE_METHOD =>
+            {
+                (Elicitation::Mcp(request_params(&request)?), true)
+            }
+            ServerRequest::CustomRequest(request)
+                if request.method == OPENAI_FORM_METHOD && self.supports_openai_form =>
+            {
+                let params: OpenAiFormRequestParams = request_params(&request)?;
+                let elicitation = Elicitation::OpenAiForm {
+                    meta: params.meta,
+                    message: params.message,
+                    requested_schema: params.requested_schema,
+                };
+                (elicitation, false)
+            }
+            ServerRequest::CustomRequest(request)
+                if request.method == OPENAI_ELICITATION_METHOD
+                    && self.supports_openai_elicitation_form =>
+            {
+                let OpenAiElicitationRequestParams::Form(params) = request_params(&request)?;
+                let elicitation = Elicitation::OpenAiElicitationForm {
+                    meta: params.meta,
+                    message: params.message,
+                    requested_schema: params.requested_schema,
+                };
+                (elicitation, false)
             }
             request => {
                 return Service::<RoleClient>::handle_request(&self.info, request, context).await;
             }
         };
-        context.meta.remove("progressToken");
-        if !context.meta.is_empty() {
-            params
-                .meta_mut()
-                .get_or_insert_default()
-                .extend(context.meta);
-        }
+        elicitation.restore_context_meta(std::mem::take(&mut context.meta));
         let _prompt = pause.enter();
         let response = tokio::select! {
             biased;
             () = context.ct.cancelled() => ElicitationResponse::new(ElicitationAction::Cancel),
-            response = send(params) => response,
+            response = send(elicitation) => response,
         };
-        if context
-            .peer
-            .peer_info()
-            .is_some_and(|info| info.protocol_version >= ProtocolVersion::V_2026_07_28)
+        if typed
+            && context
+                .peer
+                .peer_info()
+                .is_some_and(|info| info.protocol_version >= ProtocolVersion::V_2026_07_28)
         {
             let mut result = ElicitResult::new(response.action);
             result.content = response.content;
@@ -221,7 +355,12 @@ impl Service<RoleClient> for ElicitationClientService {
     }
 }
 
-pub(super) fn client_config(enabled: bool) -> ClientConfig {
+/// Codex's `mcp_initialize_request_params`: the elicitation capability, when a handler is bound,
+/// and the client's extensions whose settings are objects.
+///
+/// Codex always binds an elicitation handler. Without one, the form extensions are not advertised,
+/// because their requests would have nowhere to go.
+pub(super) fn client_config(enabled: bool, extensions: &ExtensionCapabilities) -> ClientConfig {
     let mut config = ClientConfig::default();
     if enabled {
         config.capabilities.elicitation = Some(
@@ -229,6 +368,26 @@ pub(super) fn client_config(enabled: bool) -> ClientConfig {
                 .with_form(FormElicitationCapability::default())
                 .with_url(UrlElicitationCapability::default()),
         );
+    }
+    // Form extensions are advertised only when a handler will answer their requests, and only
+    // the `form` mode of `openai/elicitation` has one here.
+    let extensions = extensions
+        .iter()
+        .filter_map(|(id, settings)| match id.as_str() {
+            OPENAI_FORM_METHOD if !enabled => None,
+            OPENAI_ELICITATION_EXTENSION_ID => {
+                let form = settings.get("form").filter(|form| form.is_object())?;
+                enabled.then(|| {
+                    let mut settings = Map::new();
+                    settings.insert("form".to_owned(), form.clone());
+                    (id.clone(), settings)
+                })
+            }
+            _ => Some((id.clone(), settings.clone())),
+        })
+        .collect::<ExtensionCapabilities>();
+    if !extensions.is_empty() {
+        config.capabilities.extensions = Some(extensions);
     }
     config
 }

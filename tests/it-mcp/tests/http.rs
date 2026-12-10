@@ -942,7 +942,7 @@ async fn server_elicitation_replies_over_http_while_the_tool_stream_is_open() {
     use axum::{Json, body::Body};
     use futures::{StreamExt, stream};
     use ra_mcp::{
-        client::ElicitationResponse,
+        client::{Elicitation, ElicitationResponse},
         rmcp::model::{ElicitRequestParams, ElicitationAction, RequestParamsMeta},
     };
     use tokio::sync::oneshot;
@@ -1022,8 +1022,11 @@ async fn server_elicitation_replies_over_http_while_the_tool_stream_is_open() {
         axum::serve(listener, app).await.unwrap();
     });
     let send = Arc::new(
-        |params: ElicitRequestParams| -> futures::future::BoxFuture<'static, ElicitationResponse> {
+        |elicitation: Elicitation| -> futures::future::BoxFuture<'static, ElicitationResponse> {
             Box::pin(async move {
+                let Elicitation::Mcp(params) = elicitation else {
+                    panic!("unexpected elicitation: {elicitation:?}");
+                };
                 assert!(
                     matches!(&params, ElicitRequestParams::FormElicitationParams { message, .. } if message == "Confirm")
                 );

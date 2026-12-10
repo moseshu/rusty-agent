@@ -1809,6 +1809,87 @@ enabled = true
     assert!(!config.contains(r#"[plugins."sample-plugin@debug"]"#));
 }
 
+// Codex's `[plugins._default]` cases: a default-disabled plugin stays disabled when its entry only
+// sets an MCP approval mode, and an explicit `enabled = true` overrides the default.
+#[tokio::test]
+async fn list_marketplaces_applies_the_plugin_default_to_enabled_state() {
+    for (plugin_settings, expected_enabled) in [
+        (
+            "mcp_servers.example.tools.search.approval_mode = 'approve'",
+            false,
+        ),
+        ("enabled = true", true),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo_root = tmp.path().join("repo");
+        fs::create_dir_all(repo_root.join(".git")).unwrap();
+        fs::create_dir_all(repo_root.join(".agents/plugins")).unwrap();
+        for plugin in ["enabled-plugin", "disabled-plugin"] {
+            write_plugin(
+                &tmp.path().join("plugins/cache/debug"),
+                &format!("{plugin}/local"),
+                plugin,
+            );
+        }
+        fs::write(
+            repo_root.join(".agents/plugins/marketplace.json"),
+            r#"{
+  "name": "debug",
+  "plugins": [
+    {"name": "enabled-plugin", "source": {"source": "local", "path": "./enabled-plugin"}},
+    {"name": "disabled-plugin", "source": {"source": "local", "path": "./disabled-plugin"}},
+    {"name": "uninstalled-plugin", "source": {"source": "local", "path": "./uninstalled-plugin"}}
+  ]
+}"#,
+        )
+        .unwrap();
+        write_file(
+            &tmp.path().join(CONFIG_TOML_FILE),
+            &format!(
+                r#"[features]
+plugins = true
+
+[plugins._default]
+enabled = false
+
+[plugins."enabled-plugin@debug"]
+{plugin_settings}
+
+[plugins."disabled-plugin@debug"]
+enabled = false
+"#
+            ),
+        );
+
+        let config = load_config(tmp.path(), &repo_root).await;
+        let marketplace = test_plugins_manager(tmp.path().to_path_buf())
+            .list_marketplaces_for_config(
+                &config,
+                &[AbsolutePathBuf::try_from(repo_root).unwrap()],
+                /*include_openai_curated*/ true,
+            )
+            .unwrap()
+            .marketplaces
+            .into_iter()
+            .find(|marketplace| marketplace.name == "debug")
+            .expect("expected repo marketplace entry");
+
+        assert_eq!(
+            marketplace
+                .plugins
+                .iter()
+                .map(|plugin| (plugin.id.as_str(), plugin.installed, plugin.enabled))
+                .collect::<Vec<_>>(),
+            vec![
+                ("enabled-plugin@debug", true, expected_enabled),
+                ("disabled-plugin@debug", true, false),
+                ("uninstalled-plugin@debug", false, false),
+            ],
+            "{plugin_settings}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn list_marketplaces_includes_enabled_state() {
     let tmp = tempfile::tempdir().unwrap();

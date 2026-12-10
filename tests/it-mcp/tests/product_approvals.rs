@@ -58,12 +58,14 @@ const PATIENCE: Duration = Duration::from_secs(10);
 struct Script {
     responses: Mutex<VecDeque<ModelResponse>>,
     inputs: Mutex<Vec<Vec<ModelInputItem>>>,
+    tools: Mutex<Vec<Vec<String>>>,
 }
 impl Script {
     fn new(responses: VecDeque<ModelResponse>) -> Self {
         Self {
             responses: Mutex::new(responses),
             inputs: Mutex::new(Vec::new()),
+            tools: Mutex::new(Vec::new()),
         }
     }
     fn last_output(&self, call_id: &str) -> Option<String> {
@@ -91,6 +93,13 @@ impl Script {
 impl Model for Script {
     async fn get_response(&self, request: ModelRequest) -> Result<ModelResponse> {
         self.inputs.lock().unwrap().push(request.input().to_vec());
+        self.tools.lock().unwrap().push(
+            request
+                .tools()
+                .iter()
+                .map(|tool| tool.name().to_owned())
+                .collect(),
+        );
         self.responses
             .lock()
             .unwrap()
@@ -112,6 +121,19 @@ impl ModelResolver for Models {
             ModelSettings::new(),
         ))
     }
+}
+
+/// How the harness's client and product configuration are set up.
+#[derive(Default)]
+struct Client {
+    /// The `initialize` capabilities; by default only the experimental API.
+    capabilities: Option<Value>,
+    /// Whether `thread/start` asks for an ephemeral thread.
+    ephemeral: bool,
+    /// Extra `[features]` lines of the user config.
+    features: &'static str,
+    /// Managed `requirements.toml`, if any.
+    requirements: Option<&'static str>,
 }
 
 struct Harness {
@@ -154,10 +176,53 @@ impl Harness {
         fixture_arg: &str,
         mcp_config: &str,
     ) -> Self {
+        Self::start_with_client(
+            mode,
+            elicitation,
+            approval,
+            sandbox,
+            calls,
+            fixture_arg,
+            mcp_config,
+            Client {
+                ephemeral: true,
+                ..Client::default()
+            },
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn start_with_client(
+        mode: &str,
+        elicitation: bool,
+        approval: AskForApproval,
+        sandbox: SandboxPolicy,
+        calls: usize,
+        fixture_arg: &str,
+        mcp_config: &str,
+        client: Client,
+    ) -> Self {
+        let Client {
+            capabilities,
+            ephemeral,
+            features,
+            requirements,
+        } = client;
         let home = tempfile::tempdir().unwrap();
         let absolute = AbsolutePathBuf::from_absolute_path(home.path()).unwrap();
+        // Managed requirements are read from `requirements.toml` beside the managed config.
+        let overrides = || match requirements {
+            Some(_) => LoaderOverrides::with_managed_config_path_for_tests(
+                home.path().join("managed_config.toml"),
+            ),
+            None => LoaderOverrides::without_managed_config_for_tests(),
+        };
+        if let Some(requirements) = requirements {
+            std::fs::write(home.path().join("requirements.toml"), requirements).unwrap();
+        }
         std::fs::write(home.path().join("config.toml"), format!(
-            "[features]\ntool_call_mcp_elicitation = {elicitation}\nnon_prefixed_mcp_tool_names = true\n[skills.bundled]\nenabled = false\n[mcp_servers.docs]\ncommand = {}\nargs = [\"{fixture_arg}\"]\ndefault_tools_approval_mode = \"{mode}\"\n{mcp_config}",
+            "[features]\n{features}tool_call_mcp_elicitation = {elicitation}\nnon_prefixed_mcp_tool_names = true\n[skills.bundled]\nenabled = false\n[mcp_servers.docs]\ncommand = {}\nargs = [\"{fixture_arg}\"]\ndefault_tools_approval_mode = \"{mode}\"\n{mcp_config}",
             toml::Value::String(FIXTURE.into())
         )).unwrap();
         let services = PluginServices::new(
@@ -165,7 +230,7 @@ impl Harness {
                 ra_executor::LOCAL_FS.clone(),
                 absolute.clone(),
                 absolute.clone(),
-                ConfigLoadOptions::from(LoaderOverrides::without_managed_config_for_tests()),
+                ConfigLoadOptions::from(overrides()),
                 Arc::new(NoopThreadConfigLoader),
                 HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
             ),
@@ -213,8 +278,19 @@ impl Harness {
             RunItemKind::Message(Message::assistant("complete", OutputPhase::Final)),
         )]));
         let script = Arc::new(Script::new(responses));
+        // A thread-owned harness selects its sandbox by the matching `thread/start` mode.
+        let sandbox_mode = match &sandbox {
+            SandboxPolicy::DangerFullAccess => "danger-full-access",
+            SandboxPolicy::ReadOnly { .. } => "read-only",
+            _ => "workspace-write",
+        };
         let adapter = CodingThreadSettingsAdapter::new(home.path(), sandbox).unwrap();
-        let server = AppServer::new(home.path()).unwrap();
+        // A thread with no subscriber unloads at once, so tests can resume it from the store.
+        let server = AppServer::new(home.path())
+            .unwrap()
+            .with_thread_unload_delay(Duration::ZERO)
+            .with_thread_store(Arc::new(ra_session::store::InMemoryThreadStore::new())
+                as Arc<dyn ra_session::store::ThreadStore>);
         let full_access_form = fixture_arg == "--elicitation=full-access-form";
         let (server, thread) = if thread_owned {
             let product_host = CodingHost::open(home.path())
@@ -228,7 +304,7 @@ impl Harness {
             .with_product_config(
                 ConfigBuilder::default()
                     .codex_home(home.path().to_path_buf())
-                    .loader_overrides(LoaderOverrides::without_managed_config_for_tests()),
+                    .loader_overrides(overrides()),
             );
             (server.with_thread_factory(Arc::new(factory)), None)
         } else {
@@ -272,10 +348,13 @@ impl Harness {
             _services: services,
             task,
         };
-        let mut capabilities = json!({"experimentalApi":true});
-        if full_access_form {
-            capabilities["extensions"] = json!({"openai/standard-form-input":{}});
-        }
+        let capabilities = capabilities.unwrap_or_else(|| {
+            let mut capabilities = json!({"experimentalApi":true});
+            if full_access_form {
+                capabilities["extensions"] = json!({"openai/standard-form-input":{}});
+            }
+            capabilities
+        });
         harness
             .send(JsonRpcRequest::new(1, "initialize").with_params(json!({
                 "clientInfo":{"name":"test","version":"1"},
@@ -292,7 +371,7 @@ impl Harness {
                 .await;
         } else {
             harness.send(JsonRpcRequest::new(10, "thread/start").with_params(json!({
-                "ephemeral":true,"threadSource":"user","approvalPolicy":approval,"sandbox":"danger-full-access"
+                "ephemeral":ephemeral,"threadSource":"user","approvalPolicy":approval,"sandbox":sandbox_mode
             }))).await;
             let started = harness
                 .until(|value| value["id"] == 10 && value.get("method").is_none())
@@ -319,6 +398,98 @@ impl Harness {
             },
         )
         .await
+    }
+
+    /// A thread whose client declares `capabilities` in `initialize`.
+    async fn start_extension_elicitation(
+        scenario: &str,
+        approval: AskForApproval,
+        capabilities: Value,
+        ephemeral: bool,
+    ) -> Self {
+        Self::start_elicitation_client(
+            scenario,
+            approval,
+            Client {
+                capabilities: Some(capabilities),
+                ephemeral,
+                ..Client::default()
+            },
+        )
+        .await
+    }
+
+    async fn start_elicitation_client(
+        scenario: &str,
+        approval: AskForApproval,
+        client: Client,
+    ) -> Self {
+        Self::start_with_client(
+            "approve",
+            false,
+            approval,
+            SandboxPolicy::DangerFullAccess,
+            1,
+            &format!("--elicitation={scenario}"),
+            "",
+            client,
+        )
+        .await
+    }
+
+    /// The extensions the fixture server received in `initialize`.
+    fn advertised_extensions(&self) -> Value {
+        let advertised =
+            std::fs::read_to_string(self.home.path().join("initialize-extensions")).unwrap();
+        serde_json::from_str(&advertised).unwrap()
+    }
+
+    /// Opens and initializes another client connection to the same server.
+    async fn connect(
+        &self,
+        connection: ConnectionId,
+        capabilities: Value,
+    ) -> mpsc::Receiver<QueuedOutgoingMessage> {
+        let (writer, mut messages) = mpsc::channel(128);
+        self.events
+            .send(connection_opened(
+                connection,
+                ConnectionOrigin::WebSocket,
+                writer,
+                None,
+            ))
+            .await
+            .unwrap();
+        self.send_on(
+            connection,
+            JsonRpcRequest::new(1, "initialize").with_params(json!({
+                "clientInfo":{"name":"other","version":"1"},"capabilities":capabilities
+            })),
+        )
+        .await;
+        loop {
+            let queued = tokio::time::timeout(PATIENCE, messages.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let value = serde_json::to_value(queued.message()).unwrap();
+            if value["id"] == 1 && value.get("method").is_none() {
+                break;
+            }
+        }
+        self.send_on(connection, JsonRpcNotification::new("initialized"))
+            .await;
+        messages
+    }
+
+    async fn send_on(&self, connection: ConnectionId, message: impl Into<JsonRpcMessage>) {
+        self.events
+            .send(TransportEvent::IncomingMessage {
+                connection_id: connection,
+                message: message.into(),
+            })
+            .await
+            .unwrap();
     }
 
     async fn start_turn(&self) {
@@ -1080,6 +1251,40 @@ async fn user_thread_with_standard_form_capability_can_prompt_in_full_access() {
     harness.stop().await;
 }
 
+// Codex's Guardian reviews a strict request only for an active turn. Between turns a Full Access
+// thread therefore gets the strict decline, not the automated approval it would get in a turn.
+#[tokio::test]
+async fn strict_auto_review_between_turns_is_declined_under_full_access() {
+    let mut harness = Harness::start_server_elicitation("strict-idle", AskForApproval::Never).await;
+    let (asked, outcome) = harness
+        .run(|_, _| panic!("unexpected prompt during the tool call"))
+        .await;
+    assert_eq!(asked, 0);
+    assert_eq!(outcome["turn"]["status"], "completed");
+
+    std::fs::write(harness.home.path().join("request-idle-elicitation"), "").unwrap();
+    let result = harness.home.path().join("idle-elicitation-answer");
+    let written = tokio::time::timeout(PATIENCE, async {
+        loop {
+            if let Ok(contents) = tokio::fs::read_to_string(&result).await
+                && let Ok(value) = serde_json::from_str::<Value>(&contents)
+            {
+                break value;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        written,
+        json!({"action":"decline","_meta":{"message":
+            "Automated review of this operation failed. Do not proceed without asking the user for explicit approval."
+        }})
+    );
+    harness.stop().await;
+}
+
 #[tokio::test]
 async fn server_elicitation_routes_to_the_owning_thread_between_turns() {
     let mut harness = Harness::start_server_elicitation("idle", AskForApproval::OnRequest).await;
@@ -1170,4 +1375,561 @@ async fn legacy_stdio_elicitation_keeps_calls_concurrent_and_pauses_both_deadlin
         );
     }
     client.cleanup().await.unwrap();
+}
+
+#[tokio::test]
+async fn form_extensions_are_advertised_only_with_an_elicitation_handler() {
+    use ra_mcp::{
+        client::{ElicitationResponse, McpClient, McpClientOptions, stdio::McpStdioParams},
+        rmcp::model::ElicitationAction,
+    };
+
+    let app_ui = json!({"mimeTypes":["text/html;profile=mcp-app"]});
+    let form_and_verification = json!({
+        "openai/form":{},
+        "openai/elicitation":{"form":{},"userVerification":{}},
+        "io.modelcontextprotocol/ui":app_ui,
+    });
+    // Only the `form` mode has a handler, so other modes are never advertised.
+    let verification_only = json!({
+        "openai/elicitation":{"userVerification":{}},"io.modelcontextprotocol/ui":app_ui,
+    });
+    for (extensions, handler, expected) in [
+        (
+            &form_and_verification,
+            false,
+            json!({"io.modelcontextprotocol/ui":app_ui}),
+        ),
+        (
+            &form_and_verification,
+            true,
+            json!({
+                "openai/form":{},"openai/elicitation":{"form":{}},"io.modelcontextprotocol/ui":app_ui,
+            }),
+        ),
+        (
+            &verification_only,
+            true,
+            json!({"io.modelcontextprotocol/ui":app_ui}),
+        ),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let mut options = McpClientOptions::default().with_extensions(
+            extensions
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(id, settings)| (id.as_str(), settings)),
+        );
+        if handler {
+            options = options.with_elicitation(Arc::new(|_| {
+                Box::pin(async { ElicitationResponse::new(ElicitationAction::Decline) })
+            }));
+        }
+        let client = McpClient::connect_stdio(
+            "extensions",
+            McpStdioParams::new(FIXTURE)
+                .with_args(["--elicitation=extensions-only".into()])
+                .with_cwd(home.path()),
+            options,
+        )
+        .await
+        .unwrap();
+        let advertised: Value = serde_json::from_str(
+            &std::fs::read_to_string(home.path().join("initialize-extensions")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(advertised, expected, "{extensions} with handler: {handler}");
+        client.cleanup().await.unwrap();
+    }
+}
+
+fn openai_form_schema() -> Value {
+    json!({"type":"object","properties":{
+        "template":{"type":"openai/imagePicker","title":"Template","items":[
+            {"id":"monthly-review","title":"Monthly review"}
+        ]}
+    },"required":["template"]})
+}
+
+#[tokio::test]
+async fn mcp_server_openai_form_elicitation_round_trip() {
+    let mut harness = Harness::start_extension_elicitation(
+        "openai-form",
+        AskForApproval::OnRequest,
+        json!({
+            "experimentalApi":true,
+            "mcpServerOpenaiFormElicitation":true,
+            "extensions":{"openai/standard-form-input":{}},
+        }),
+        true,
+    )
+    .await;
+    harness.start_turn().await;
+    let turn = harness
+        .until(|value| value["method"] == "turn/started")
+        .await;
+    let request = harness
+        .until(|value| value["method"] == "mcpServer/elicitation/request")
+        .await;
+    // The legacy opt-in becomes the `openai/form` extension; the client-only standard form
+    // extension is not advertised to MCP servers.
+    assert_eq!(harness.advertised_extensions(), json!({"openai/form":{}}));
+    assert_eq!(
+        request["params"],
+        json!({
+            "threadId":harness.thread_id,"turnId":turn["params"]["turn"]["id"],
+            "serverName":"docs","mode":"openai/form","_meta":null,
+            "message":"Choose a template","requestedSchema":openai_form_schema(),
+        })
+    );
+    let answer = json!({"action":"accept","content":{"template":"monthly-review"}});
+    let id: RequestId = serde_json::from_value(request["id"].clone()).unwrap();
+    harness.send(JsonRpcResponse::new(id, answer.clone())).await;
+    harness
+        .until(|value| value["method"] == "turn/completed")
+        .await;
+    assert_eq!(server_elicitation_output(&harness), answer);
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn mcp_server_openai_elicitation_form_round_trip() {
+    let app_ui =
+        json!({"mimeTypes":["text/html;profile=mcp-app"],"futureField":{"preserved":true}});
+    let mut harness = Harness::start_extension_elicitation(
+        "openai-elicitation-form",
+        AskForApproval::OnRequest,
+        json!({
+            "experimentalApi":true,
+            "extensions":{
+                "openai/standard-form-input":{},
+                "openai/elicitation":{"form":{"futureField":{"preserved":true}},"userVerification":{},"unsupported":{}},
+                "io.modelcontextprotocol/ui":app_ui,
+                "example/other":{"enabled":true},
+            },
+        }),
+        true,
+    )
+    .await;
+    let (asked, outcome) = harness
+        .run(|_, request| {
+            assert_eq!(request["params"]["mode"], "openaiForm");
+            assert_eq!(
+                request["params"]["_meta"],
+                json!({"example/request":"template-picker"})
+            );
+            assert_eq!(request["params"]["message"], "Choose a template");
+            json!({
+                "action":"accept","content":{"template":"monthly-review"},
+                "_meta":{"example/response":"selected"},
+            })
+        })
+        .await;
+    assert_eq!(asked, 1);
+    assert_eq!(outcome["turn"]["status"], "completed");
+    // Only supported extensions reach the server, and only the form mode of `openai/elicitation`.
+    assert_eq!(
+        harness.advertised_extensions(),
+        json!({
+            "openai/elicitation":{"form":{"futureField":{"preserved":true}}},
+            "io.modelcontextprotocol/ui":app_ui,
+        })
+    );
+    assert_eq!(
+        server_elicitation_output(&harness),
+        json!({
+            "action":"accept","content":{"template":"monthly-review"},
+            "_meta":{"example/response":"selected"},
+        })
+    );
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn openai_form_requests_are_not_answered_without_the_extension() {
+    for scenario in ["openai-form", "openai-elicitation-form"] {
+        let mut harness = Harness::start_extension_elicitation(
+            scenario,
+            AskForApproval::OnRequest,
+            json!({"experimentalApi":true}),
+            true,
+        )
+        .await;
+        let (asked, outcome) = harness.run(|_, _| panic!("unexpected prompt")).await;
+        assert_eq!(asked, 0);
+        assert_eq!(outcome["turn"]["status"], "completed");
+        assert_eq!(harness.advertised_extensions(), Value::Null);
+        let output = server_elicitation_output(&harness);
+        assert_eq!(output["code"], -32601, "{scenario}: {output}");
+        harness.stop().await;
+    }
+}
+
+// Codex surfaces only an `openai/elicitation` form with fields in full access; the legacy
+// `openai/form` request is still declined by the never policy.
+#[tokio::test]
+async fn full_access_surfaces_only_openai_elicitation_forms_with_fields() {
+    let extensions = json!({
+        "experimentalApi":true,
+        "extensions":{"openai/standard-form-input":{},"openai/form":{},"openai/elicitation":{"form":{}}},
+    });
+    let mut harness = Harness::start_extension_elicitation(
+        "openai-elicitation-form",
+        AskForApproval::Never,
+        extensions.clone(),
+        true,
+    )
+    .await;
+    let (asked, _) = harness
+        .run(|_, request| {
+            assert_eq!(request["params"]["mode"], "openaiForm");
+            json!({"action":"accept","content":{"template":"monthly-review"}})
+        })
+        .await;
+    assert_eq!(asked, 1);
+    harness.stop().await;
+
+    let mut harness = Harness::start_extension_elicitation(
+        "openai-form",
+        AskForApproval::Never,
+        extensions,
+        true,
+    )
+    .await;
+    let (asked, _) = harness.run(|_, _| panic!("unexpected prompt")).await;
+    assert_eq!(asked, 0);
+    assert_eq!(
+        server_elicitation_output(&harness),
+        json!({"action":"decline"})
+    );
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn openai_form_capability_follows_the_turn_starting_connection() {
+    let mut harness = Harness::start_extension_elicitation(
+        "openai-form",
+        AskForApproval::OnRequest,
+        json!({"experimentalApi":true,"extensions":{"openai/form":{}}}),
+        false,
+    )
+    .await;
+    let other = ConnectionId::new(2);
+    let mut unsupported = harness
+        .connect(other, json!({"experimentalApi":true}))
+        .await;
+    harness
+        .send_on(
+            other,
+            JsonRpcRequest::new(5, "thread/resume")
+                .with_params(json!({"threadId":harness.thread_id})),
+        )
+        .await;
+    loop {
+        let queued = tokio::time::timeout(PATIENCE, unsupported.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let value = serde_json::to_value(queued.message()).unwrap();
+        if value["id"] == 5 && value.get("method").is_none() {
+            assert!(value["error"].is_null(), "{value}");
+            break;
+        }
+    }
+
+    let (asked, outcome) = harness
+        .run(|_, request| {
+            assert_eq!(request["params"]["mode"], "openai/form");
+            assert_eq!(request["params"]["requestedSchema"], openai_form_schema());
+            json!({"action":"accept","content":{"template":"monthly-review"}})
+        })
+        .await;
+    assert_eq!(asked, 1);
+    assert_eq!(outcome["turn"]["status"], "completed");
+    assert_eq!(harness.advertised_extensions(), json!({"openai/form":{}}));
+    harness.stop().await;
+}
+
+async fn receive(messages: &mut mpsc::Receiver<QueuedOutgoingMessage>) -> Value {
+    let queued = tokio::time::timeout(PATIENCE, messages.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    serde_json::to_value(queued.message()).unwrap()
+}
+
+/// Sends `request` on `connection` and returns its result.
+async fn request_on(
+    harness: &Harness,
+    connection: ConnectionId,
+    messages: &mut mpsc::Receiver<QueuedOutgoingMessage>,
+    request: JsonRpcRequest,
+) -> Value {
+    let id = serde_json::to_value(request.id()).unwrap();
+    harness.send_on(connection, request).await;
+    loop {
+        let value = receive(messages).await;
+        if value["id"] == id && value.get("method").is_none() {
+            assert!(value["error"].is_null(), "{value}");
+            return value["result"].clone();
+        }
+    }
+}
+
+/// Runs a turn of `thread` from `connection`, accepting the one MCP form prompt it raises.
+async fn run_form_turn_on(
+    harness: &Harness,
+    connection: ConnectionId,
+    messages: &mut mpsc::Receiver<QueuedOutgoingMessage>,
+    thread: &str,
+) -> Value {
+    request_on(
+        harness,
+        connection,
+        messages,
+        JsonRpcRequest::new(20, "turn/start").with_params(json!({
+            "threadId":thread,"input":[{"type":"text","text":"run","text_elements":[]}]
+        })),
+    )
+    .await;
+    let mut prompt = Value::Null;
+    loop {
+        let value = receive(messages).await;
+        if value["method"] == "mcpServer/elicitation/request" {
+            prompt = value["params"].clone();
+            let id: RequestId = serde_json::from_value(value["id"].clone()).unwrap();
+            harness
+                .send_on(
+                    connection,
+                    JsonRpcResponse::new(
+                        id,
+                        json!({"action":"accept","content":{"template":"monthly-review"}}),
+                    ),
+                )
+                .await;
+        }
+        if value["method"] == "turn/completed" && value["params"]["threadId"] == thread {
+            assert_eq!(value["params"]["turn"]["status"], "completed");
+            return prompt;
+        }
+    }
+}
+
+#[tokio::test]
+async fn openai_form_capability_follows_the_connection_that_cold_resumes_the_thread() {
+    let mut harness = Harness::start_extension_elicitation(
+        "openai-form",
+        AskForApproval::OnRequest,
+        json!({"experimentalApi":true}),
+        false,
+    )
+    .await;
+    harness
+        .send(
+            JsonRpcRequest::new(5, "thread/unsubscribe")
+                .with_params(json!({"threadId":harness.thread_id})),
+        )
+        .await;
+    harness
+        .until(|value| value["method"] == "thread/closed")
+        .await;
+
+    let supported = ConnectionId::new(2);
+    let mut messages = harness
+        .connect(
+            supported,
+            json!({"experimentalApi":true,"extensions":{"openai/form":{}}}),
+        )
+        .await;
+    request_on(
+        &harness,
+        supported,
+        &mut messages,
+        JsonRpcRequest::new(6, "thread/resume").with_params(json!({"threadId":harness.thread_id})),
+    )
+    .await;
+    let thread = harness.thread_id.clone();
+    let prompt = run_form_turn_on(&harness, supported, &mut messages, &thread).await;
+    assert_eq!(prompt["mode"], "openai/form");
+    assert_eq!(
+        server_elicitation_output(&harness),
+        json!({"action":"accept","content":{"template":"monthly-review"}})
+    );
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn openai_form_capability_and_tools_follow_the_forking_connection() {
+    let mut harness = Harness::start_extension_elicitation(
+        "openai-form",
+        AskForApproval::OnRequest,
+        json!({"experimentalApi":true}),
+        false,
+    )
+    .await;
+    let supported = ConnectionId::new(2);
+    let mut messages = harness
+        .connect(
+            supported,
+            json!({"experimentalApi":true,"extensions":{"openai/form":{}}}),
+        )
+        .await;
+    let forked = request_on(
+        &harness,
+        supported,
+        &mut messages,
+        JsonRpcRequest::new(6, "thread/fork").with_params(json!({"threadId":harness.thread_id})),
+    )
+    .await;
+    let fork = forked["thread"]["id"].as_str().unwrap().to_owned();
+    assert_ne!(fork, harness.thread_id);
+    let prompt = run_form_turn_on(&harness, supported, &mut messages, &fork).await;
+    assert_eq!(prompt["mode"], "openai/form");
+    assert_eq!(prompt["threadId"], fork);
+    let fork_tools = harness.script.tools.lock().unwrap()[0].clone();
+    assert!(
+        fork_tools.iter().any(|name| name.contains("pick_template")),
+        "{fork_tools:?}"
+    );
+
+    // The source thread keeps the extensions of the connection that started it: the same server
+    // lists no extension tool to it.
+    harness
+        .script
+        .responses
+        .lock()
+        .unwrap()
+        .push_back(ModelResponse::new(vec![RunItem::new(
+            ItemId::new("source-final"),
+            RunItemKind::Message(Message::assistant("complete", OutputPhase::Final)),
+        )]));
+    let (asked, outcome) = harness.run(|_, _| panic!("unexpected prompt")).await;
+    assert_eq!(asked, 0);
+    assert_eq!(outcome["turn"]["status"], "completed");
+    let source_tools = harness.script.tools.lock().unwrap().last().unwrap().clone();
+    assert!(
+        source_tools.iter().any(|name| name.contains("record")),
+        "{source_tools:?}"
+    );
+    assert!(
+        !source_tools
+            .iter()
+            .any(|name| name.contains("pick_template")),
+        "{source_tools:?}"
+    );
+    harness.stop().await;
+}
+
+// Codex's Guardian approves a strict review of an empty standard form under Full Access before
+// any inference or Guardian configuration check, marking the answer as an automated review. A
+// `never` policy with a sandbox is not Full Access: Codex sends the request to a Guardian review,
+// which the product does not port and answers with the strict decline.
+#[tokio::test]
+async fn strict_auto_review_accepts_empty_forms_only_under_full_access() {
+    let accepted =
+        json!({"action":"accept","content":{},"_meta":{"approvals_reviewer":"auto_review"}});
+    let declined = json!({"action":"decline","_meta":{"message":
+        "Automated review of this operation failed. Do not proceed without asking the user for explicit approval."
+    }});
+    for (name, sandbox, features, expected) in [
+        (
+            "full_access",
+            SandboxPolicy::DangerFullAccess,
+            "",
+            &accepted,
+        ),
+        (
+            "full_access_guardian_disabled",
+            SandboxPolicy::DangerFullAccess,
+            "guardian_approval = false\n",
+            &accepted,
+        ),
+        (
+            "read_only",
+            SandboxPolicy::ReadOnly {
+                network_access: false,
+            },
+            "",
+            &declined,
+        ),
+    ] {
+        let mut harness = Harness::start_with_client(
+            "approve",
+            false,
+            AskForApproval::Never,
+            sandbox,
+            1,
+            "--elicitation=strict",
+            "",
+            Client {
+                ephemeral: true,
+                features,
+                ..Client::default()
+            },
+        )
+        .await;
+        let (asked, outcome) = harness
+            .run(|_, _| panic!("{name}: unexpected prompt"))
+            .await;
+        assert_eq!(asked, 0, "{name}");
+        assert_eq!(outcome["turn"]["status"], "completed", "{name}");
+        assert_eq!(server_elicitation_output(&harness), *expected, "{name}");
+        harness.stop().await;
+    }
+}
+
+// Codex declines these strict-review inputs without a Guardian assessment: Guardian disabled by
+// config or by requirements, the auto reviewer forbidden, or a session-persistence request. The
+// product has no MCP Guardian reviewer and declines every strict review outside Full Access, so
+// these cases share one decline path: they show the strict decline message and that the prompt
+// never reaches the client, not that each condition on its own blocks a review.
+#[tokio::test]
+async fn mcp_server_strict_auto_review_declines_without_a_guardian_review() {
+    for (name, scenario, features, requirements) in [
+        (
+            "guardian_disabled",
+            "strict",
+            "guardian_approval = false\n",
+            None,
+        ),
+        (
+            "managed_guardian_disabled",
+            "strict",
+            "",
+            Some("[features]\nauto_review = false\n"),
+        ),
+        (
+            "managed_reviewer_forbidden",
+            "strict",
+            "",
+            Some("allowed_approvals_reviewers = [\"user\"]\n"),
+        ),
+        ("persistent", "strict-persistent", "", None),
+    ] {
+        let mut harness = Harness::start_elicitation_client(
+            scenario,
+            AskForApproval::OnRequest,
+            Client {
+                ephemeral: true,
+                features,
+                requirements,
+                ..Client::default()
+            },
+        )
+        .await;
+        let (asked, outcome) = harness
+            .run(|_, _| panic!("{name}: unexpected prompt"))
+            .await;
+        assert_eq!(asked, 0, "{name}");
+        assert_eq!(outcome["turn"]["status"], "completed", "{name}");
+        assert_eq!(
+            server_elicitation_output(&harness),
+            json!({"action":"decline","_meta":{"message":
+                "Automated review of this operation failed. Do not proceed without asking the user for explicit approval."
+            }}),
+            "{name}"
+        );
+        harness.stop().await;
+    }
 }

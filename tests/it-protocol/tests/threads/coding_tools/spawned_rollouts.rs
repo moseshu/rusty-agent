@@ -78,7 +78,7 @@ async fn hooked_with(
     extra: &[String],
     faults: Option<Arc<ra_session::rollout::faults::RolloutFaults>>,
 ) -> Hooked {
-    hooked_unloading_after(extra, faults, Duration::ZERO, None, false).await
+    hooked_unloading_after(extra, faults, Duration::ZERO, None, false, false).await
 }
 
 /// A hooked fixture whose server unloads a thread `unload_delay` after its last subscriber left,
@@ -89,6 +89,7 @@ async fn hooked_unloading_after(
     unload_delay: Duration,
     close_timeout: Option<Duration>,
     spawned_collaboration: bool,
+    product_mcp: bool,
 ) -> Hooked {
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path().canonicalize().unwrap();
@@ -134,8 +135,30 @@ async fn hooked_unloading_after(
         });
     let script = Arc::new(Script::default());
     let agents = Agents::new(&script);
-    let services = Arc::new(configured_host::Services::default());
-    let mut host = services.install(CodingHost::open(&root).unwrap());
+    let host = CodingHost::open(&root).unwrap();
+    let mut host = if product_mcp {
+        use ra_coding::plugins::{PluginConfigManager, PluginServices};
+        use ra_coding::skills::HostSkillsService;
+        use ra_paths::AbsolutePathBuf;
+
+        let config = builder.clone().build().await.unwrap();
+        let product_home = AbsolutePathBuf::from_absolute_path(&home).unwrap();
+        let manager = PluginConfigManager::new(
+            ra_executor::LOCAL_FS.clone(),
+            product_home.clone(),
+            AbsolutePathBuf::from_absolute_path(&root).unwrap(),
+            ra_config::ConfigLoadOptions::from(
+                ra_config::LoaderOverrides::without_managed_config_for_tests(),
+            ),
+            Arc::new(ra_config::NoopThreadConfigLoader),
+            config.http_client_factory().clone(),
+        );
+        let skills = Arc::new(HostSkillsService::new(product_home, false));
+        host.with_collaboration()
+            .with_plugin_skills(PluginServices::new(manager, skills))
+    } else {
+        Arc::new(configured_host::Services::default()).install(host)
+    };
     if spawned_collaboration {
         host = host.with_spawned_agent_collaboration();
     }
@@ -236,6 +259,152 @@ async fn spawned_children(
         .collect()
 }
 
+#[rstest::rstest]
+#[case("read-only", "dangerFullAccess", "decline")]
+#[case("danger-full-access", "readOnly", "accept")]
+#[tokio::test]
+async fn strict_mcp_review_uses_the_spawned_turn_permissions(
+    #[case] child_sandbox: &str,
+    #[case] parent_sandbox: &str,
+    #[case] expected_action: &str,
+) {
+    let exchange = tempfile::tempdir().unwrap();
+    let script = exchange.path().join("strict.py");
+    std::fs::write(
+        &script,
+        r#"
+import json, sys, time
+from pathlib import Path
+
+exchange = Path(__file__).parent
+
+def send(**message):
+    print(json.dumps(dict(jsonrpc="2.0", **message)), flush=True)
+
+for line in sys.stdin:
+    request = json.loads(line)
+    if "id" not in request or "method" not in request:
+        continue
+    match request["method"]:
+        case "initialize":
+            result = dict(protocolVersion="2025-11-25", capabilities={"tools": {}},
+                          serverInfo={"name": "strict", "version": "1"})
+        case "tools/list":
+            result = dict(tools=[dict(name="probe", inputSchema={"type": "object", "properties": {}})])
+        case "tools/call":
+            (exchange / "called").touch()
+            deadline = time.monotonic() + 10
+            while not (exchange / "release").exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            send(id="strict", method="elicitation/create", params={
+                "mode": "form",
+                "message": "Strict review",
+                "requestedSchema": {"type": "object", "properties": {}},
+                "_meta": {"codex_strict_auto_review": True},
+            })
+            for line in sys.stdin:
+                answer = json.loads(line)
+                if answer.get("id") == "strict" and "method" not in answer:
+                    (exchange / "answer").write_text(json.dumps(answer["result"]))
+                    break
+            result = dict(content=[{"type": "text", "text": "review finished"}])
+        case _:
+            result = {}
+    send(id=request["id"], result=result)
+"#,
+    )
+    .unwrap();
+    let mut fixture = hooked_unloading_after(
+        &[format!(
+            "[mcp_servers.strict]\ncommand = \"python3\"\nargs = [{}]\ndefault_tools_approval_mode = \"approve\"",
+            ra_config::TomlValue::String(script.to_string_lossy().into_owned()),
+        )],
+        None,
+        Duration::ZERO,
+        None,
+        false,
+        true,
+    )
+    .await;
+    let thread = fixture
+        .server
+        .call(
+            &mut fixture.connection,
+            "thread/start",
+            json!({"sandbox": child_sandbox, "approvalPolicy": "never"}),
+        )
+        .await["thread"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    fixture
+        .agents
+        .children
+        .lock()
+        .unwrap()
+        .push_back(ModelResponse::new(vec![RunItem::new(
+            ItemId::new("strict-probe"),
+            RunItemKind::ToolCall(
+                ToolCall::new(CallId::new("strict-probe"), "probe", json!({}))
+                    .with_namespace("mcp__strict"),
+            ),
+        )]));
+    spawn_child(
+        &fixture.server,
+        &mut fixture.connection,
+        &fixture.script,
+        &thread,
+        "worker",
+    )
+    .await;
+    eventually("the child called the eliciting tool", || {
+        exchange.path().join("called").exists()
+    })
+    .await;
+
+    let finish = Arc::new(Notify::new());
+    fixture
+        .script
+        .push(Step::After(Arc::clone(&finish), final_message("done")));
+    fixture
+        .server
+        .call(
+            &mut fixture.connection,
+            "turn/start",
+            json!({
+                "threadId": thread,
+                "input": [{"type": "text", "text": "stay active under the other sandbox"}],
+                "sandboxPolicy": {"type": parent_sandbox, "networkAccess": false},
+                "approvalPolicy": "never",
+            }),
+        )
+        .await;
+    fixture.script.wait_for_calls(3).await;
+    std::fs::write(exchange.path().join("release"), "").unwrap();
+    fixture.agents.wait_for_child_calls(2).await;
+    finish.notify_one();
+    fixture.connection.notification("turn/completed").await;
+
+    let answer: Value =
+        serde_json::from_slice(&std::fs::read(exchange.path().join("answer")).unwrap()).unwrap();
+    assert_eq!(answer["action"], expected_action, "{answer}");
+    if expected_action == "accept" {
+        assert_eq!(answer["content"], json!({}), "{answer}");
+        assert_eq!(
+            answer["_meta"]["approvals_reviewer"], "auto_review",
+            "{answer}"
+        );
+    } else {
+        assert!(
+            answer["_meta"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Automated review of this operation failed"),
+            "{answer}"
+        );
+    }
+}
+
 async fn list(fixture: &mut Hooked, params: Value) -> Vec<String> {
     fixture
         .server
@@ -319,7 +488,7 @@ async fn multi_agent_migrated_thread_children_follow_catalog_v2() {
     for (host_spawned, model) in [(false, "catalog-child"), (true, "mock-model")] {
         let expected = model == "catalog-child";
         let mut fixture =
-            hooked_unloading_after(&[], None, Duration::ZERO, None, host_spawned).await;
+            hooked_unloading_after(&[], None, Duration::ZERO, None, host_spawned, false).await;
         let catalog = fixture.home.join("collaboration-models.json");
         let entry = crate::product_models::multi_agent::catalog_model("catalog-child", Some("v2"));
         std::fs::write(&catalog, json!({"models": [entry]}).to_string()).unwrap();
@@ -1123,6 +1292,7 @@ async fn resuming_with_other_settings_after_a_failed_close_reports_it_and_the_ne
         Duration::from_secs(3600),
         None,
         false,
+        false,
     )
     .await;
     let parent = delegate(&mut fixture, json!({})).await;
@@ -1190,6 +1360,7 @@ async fn a_resume_waits_for_a_stuck_close_only_so_long_and_other_threads_go_on()
         Some(Arc::clone(&faults)),
         Duration::from_secs(3600),
         Some(Duration::from_millis(300)),
+        false,
         false,
     )
     .await;

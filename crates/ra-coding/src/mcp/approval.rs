@@ -452,7 +452,7 @@ impl Tool for ProductMcpTool {
     }
     async fn call(&self, context: ToolContext<'_>) -> Result<ToolOutput> {
         if let Some(ToolCallBinding::Startup(deferred)) = &self.binding {
-            let prepared = deferred.prepare_tool(&self.inner, &context).await?;
+            let prepared = Box::pin(deferred.prepare_tool(&self.inner, &context)).await?;
             return prepared.call_prepared(context, true).await;
         }
         self.call_prepared(context, false).await

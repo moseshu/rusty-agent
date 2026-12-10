@@ -135,7 +135,15 @@ pub(crate) struct ThreadMethodContext<'a> {
     pub(crate) factory: Option<Arc<dyn ThreadFactory>>,
     pub(crate) listener: ListenerTaskContext,
     pub(crate) session_source: SessionSource,
-    pub(crate) standard_form_input: bool,
+    pub(crate) client_mcp_extensions: super::ClientMcpExtensions,
+}
+
+impl ThreadMethodContext<'_> {
+    /// Whether the loading connection opted user-created threads into full-access forms.
+    fn standard_form_input(&self) -> bool {
+        self.client_mcp_extensions
+            .contains(super::OPENAI_STANDARD_FORM_INPUT_EXTENSION_ID)
+    }
 }
 
 impl ThreadRequestProcessor {
@@ -184,6 +192,7 @@ impl ThreadRequestProcessor {
             .prepare_thread(
                 &ThreadFactoryRequest::new(thread_id.clone(), ThreadOrigin::Start)
                     .with_session_context(context.session_source.clone(), None, ephemeral, None)
+                    .with_client_mcp_extensions(context.client_mcp_extensions.clone())
                     .with_policy(selection_policy.clone())
                     .with_initial_model(params.model.clone()),
             )
@@ -227,7 +236,7 @@ impl ThreadRequestProcessor {
             &builder,
             adapter.as_deref(),
             &self.outgoing,
-            context.standard_form_input && params.thread_source.as_deref() == Some("user"),
+            context.standard_form_input() && params.thread_source.as_deref() == Some("user"),
         );
         let builder = match &store {
             Some(store) => {
@@ -381,6 +390,7 @@ impl ThreadRequestProcessor {
                     recorded_multi_agent_version(&thread_id, &records),
                     has_sampled_history(&records),
                 )
+                .with_client_mcp_extensions(context.client_mcp_extensions.clone())
                 .with_policy(restore_persisted_policy(
                     to_policy_overrides(&params.policy),
                     &records,
@@ -459,7 +469,7 @@ impl ThreadRequestProcessor {
             &builder,
             adapter.as_deref(),
             &self.outgoing,
-            context.standard_form_input && stored.thread_source() == Some("user"),
+            context.standard_form_input() && stored.thread_source() == Some("user"),
         );
         if let Err(error) = install_agent_store(&builder, &store, &thread_id) {
             discard(&recorder).await;
@@ -585,6 +595,7 @@ impl ThreadRequestProcessor {
                     )),
                 )
                 .with_rollout_context(source_version.clone(), source_has_sampled_history)
+                .with_client_mcp_extensions(context.client_mcp_extensions.clone())
                 .with_policy(persisted_policy.clone())
                 .with_initial_model(params.model.clone()),
             )
@@ -624,7 +635,7 @@ impl ThreadRequestProcessor {
             &builder,
             adapter.as_deref(),
             &self.outgoing,
-            context.standard_form_input && params.thread_source.as_deref() == Some("user"),
+            context.standard_form_input() && params.thread_source.as_deref() == Some("user"),
         );
         let snapshot = ForkThreadParams::new(ForkSnapshot::Interrupted);
         let (builder, fork_records) = if params.ephemeral {

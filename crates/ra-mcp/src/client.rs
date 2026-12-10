@@ -37,8 +37,8 @@ mod elicitation;
 #[cfg(any(feature = "stdio", feature = "http"))]
 mod process_env;
 mod tool_list_changes;
+pub use elicitation::{Elicitation, ElicitationResponse, SendElicitation};
 use elicitation::{ElicitationClientService, PauseState};
-pub use elicitation::{ElicitationResponse, SendElicitation};
 pub use tool_list_changes::McpToolListRevision;
 
 #[cfg(any(feature = "stdio", feature = "http"))]
@@ -77,6 +77,7 @@ pub struct McpClientOptions {
     max_catalog_items: Option<usize>,
     tool_timeout: Option<Duration>,
     elicitation: Option<SendElicitation>,
+    extensions: rmcp::model::ExtensionCapabilities,
     cache_tools_list: bool,
     tool_filter: crate::filter::ToolFilter,
     require_approval: crate::approval::RequireApprovalSetting,
@@ -94,6 +95,7 @@ impl std::fmt::Debug for McpClientOptions {
             .field("max_catalog_items", &self.max_catalog_items)
             .field("tool_timeout", &self.tool_timeout)
             .field("elicitation", &self.elicitation.is_some())
+            .field("extensions", &self.extensions)
             .field("cache_tools_list", &self.cache_tools_list)
             .field("tool_filter", &self.tool_filter)
             .field("require_approval", &self.require_approval)
@@ -112,6 +114,7 @@ impl Default for McpClientOptions {
             max_catalog_items: None,
             tool_timeout: None,
             elicitation: None,
+            extensions: rmcp::model::ExtensionCapabilities::new(),
             cache_tools_list: false,
             tool_filter: crate::filter::ToolFilter::default(),
             require_approval: crate::approval::RequireApprovalSetting::default(),
@@ -223,6 +226,27 @@ impl McpClientOptions {
         self
     }
 
+    /// Advertises client MCP extensions in `initialize`, as Codex projects its client's
+    /// extensions. Settings that are not objects are left out. `openai/form` and
+    /// `openai/elicitation` are advertised only with an elicitation handler bound
+    /// ([`Self::with_elicitation`]), which then receives those servers' form requests.
+    #[must_use]
+    pub fn with_extensions<'a>(
+        mut self,
+        extensions: impl IntoIterator<Item = (&'a str, &'a serde_json::Value)>,
+    ) -> Self {
+        self.extensions = extensions
+            .into_iter()
+            .filter_map(|(id, settings)| {
+                settings
+                    .as_object()
+                    .cloned()
+                    .map(|settings| (id.to_owned(), settings))
+            })
+            .collect();
+        self
+    }
+
     /// Sets a tools/call deadline that replaces the session timeout, as Codex's
     /// `tool_timeout_sec`.
     #[must_use]
@@ -315,11 +339,11 @@ impl McpClient {
         let tool_list_revision = McpToolListRevision::default();
         let elicitation_pause = options.elicitation.as_ref().map(|_| PauseState::new());
         let transport = tool_list_changes::track_tool_list_changes(transport, &tool_list_revision);
-        let handler = ElicitationClientService {
-            info: elicitation::client_config(options.elicitation.is_some()),
-            send: options.elicitation.clone(),
-            pause: elicitation_pause.clone(),
-        };
+        let handler = ElicitationClientService::new(
+            elicitation::client_config(options.elicitation.is_some(), &options.extensions),
+            options.elicitation.clone(),
+            elicitation_pause.clone(),
+        );
         let initialize = rmcp::service::serve_client(handler, transport);
         let service = match options.startup_timeout.or(options.session_timeout) {
             Some(timeout) => tokio::time::timeout(timeout, initialize)

@@ -99,6 +99,7 @@ pub struct ThreadFactoryRequest {
     policy: super::protocol::ThreadPolicyOverrides,
     fork_session_id: Option<SessionId>,
     parent_transcript: Option<ThreadTranscriptLookup>,
+    client_mcp_extensions: super::ClientMcpExtensions,
 }
 
 impl ThreadFactoryRequest {
@@ -115,7 +116,23 @@ impl ThreadFactoryRequest {
             policy: super::protocol::ThreadPolicyOverrides::new(),
             fork_session_id: None,
             parent_transcript: None,
+            client_mcp_extensions: super::ClientMcpExtensions::default(),
         }
+    }
+
+    pub(crate) fn with_client_mcp_extensions(
+        mut self,
+        extensions: super::ClientMcpExtensions,
+    ) -> Self {
+        self.client_mcp_extensions = extensions;
+        self
+    }
+
+    /// The MCP extensions of the connection loading the thread. As in Codex, they stay bound to
+    /// the loaded thread; a later connection that resumes it does not change them.
+    #[must_use]
+    pub const fn client_mcp_extensions(&self) -> &super::ClientMcpExtensions {
+        &self.client_mcp_extensions
     }
 
     pub(crate) fn with_parent_transcript(mut self, lookup: ThreadTranscriptLookup) -> Self {

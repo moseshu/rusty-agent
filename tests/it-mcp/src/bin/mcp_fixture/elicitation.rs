@@ -7,14 +7,20 @@ pub(super) async fn run(scenario: &str) {
     let mut tool_id = Value::Null;
     let mut first_parallel_tool = None;
     let mut idle_prompt = false;
+    let mut openai_form = false;
+    let idle = matches!(scenario, "idle" | "strict-idle");
     loop {
         let line = tokio::select! {
             line = input.next_line() => line.unwrap(),
-            () = wait_for_file("request-idle-elicitation"), if scenario == "idle" && !idle_prompt => {
+            () = wait_for_file("request-idle-elicitation"), if idle && !idle_prompt => {
                 idle_prompt = true;
-                write(&mut output, json!({"id":"idle-prompt","method":"elicitation/create","params":{
+                let mut params = json!({
                     "message":"Input while idle","requestedSchema":{"type":"object","properties":{}}
-                }})).await;
+                });
+                if scenario == "strict-idle" {
+                    params["_meta"] = json!({"codex_strict_auto_review":true});
+                }
+                write(&mut output, json!({"id":"idle-prompt","method":"elicitation/create","params":params})).await;
                 continue;
             }
         };
@@ -24,17 +30,40 @@ pub(super) async fn run(scenario: &str) {
         let id = request["id"].clone();
         let message = match request["method"].as_str() {
             Some("initialize") => {
-                assert!(request["params"]["capabilities"]["elicitation"]["form"].is_object());
-                assert!(request["params"]["capabilities"]["elicitation"]["url"].is_object());
+                openai_form =
+                    request["params"]["capabilities"]["extensions"]["openai/form"].is_object();
+                if scenario != "extensions-only" {
+                    assert!(request["params"]["capabilities"]["elicitation"]["form"].is_object());
+                    assert!(request["params"]["capabilities"]["elicitation"]["url"].is_object());
+                }
+                // Extension scenarios run in the test's home, where tests read the extensions
+                // the client advertised.
+                if scenario.starts_with("openai-") || scenario == "extensions-only" {
+                    tokio::fs::write(
+                        "initialize-extensions",
+                        request["params"]["capabilities"]["extensions"].to_string(),
+                    )
+                    .await
+                    .unwrap();
+                }
                 json!({"id":id,"result":{
                     "protocolVersion":"2025-11-25",
                     "capabilities":{"tools":{}},"serverInfo":{"name":"elicitation","version":"1"}
                 }})
             }
-            Some("tools/list") => json!({"id":id,"result":{"tools":[{
-                "name":"record","inputSchema":{"type":"object","properties":{}}
-            }]}}),
-            Some("tools/call") if scenario == "idle" => {
+            Some("tools/list") => {
+                let mut tools = vec![json!({
+                    "name":"record","inputSchema":{"type":"object","properties":{}}
+                })];
+                // The tool list depends on the advertised extensions.
+                if openai_form {
+                    tools.push(json!({
+                        "name":"pick_template","inputSchema":{"type":"object","properties":{}}
+                    }));
+                }
+                json!({"id":id,"result":{"tools":tools}})
+            }
+            Some("tools/call") if idle => {
                 json!({"id":id,"result":{"content":[{"type":"text","text":"complete"}]}})
             }
             Some("tools/call") if scenario == "parallel" && first_parallel_tool.is_none() => {
@@ -43,25 +72,64 @@ pub(super) async fn run(scenario: &str) {
             }
             Some("tools/call") => {
                 tool_id = id;
-                let params = match scenario {
-                    "url" => json!({
-                        "mode":"url","message":"Open the local test page",
-                        "url":"https://example.invalid/form","elicitationId":"fixture-url",
-                    }),
-                    "empty" => json!({
-                        "mode":"form","message":"Confirm",
-                        "requestedSchema":{"type":"object","properties":{}},
-                    }),
-                    _ => json!({
-                        "message":"Confirm the default values",
-                        "_meta":{"progressToken":"internal","fixture":"request"},
-                        "requestedSchema":{"type":"object","properties":{
-                            "name":{"type":"string","default":"John Doe"},
-                            "confirmed":{"type":"boolean","default":true}
-                        },"required":["confirmed"]}
-                    }),
+                let (method, params) = match scenario {
+                    "openai-form" => (
+                        "openai/form",
+                        json!({
+                            "message":"Choose a template",
+                            "requestedSchema":{"type":"object","properties":{
+                                "template":{"type":"openai/imagePicker","title":"Template","items":[
+                                    {"id":"monthly-review","title":"Monthly review"}
+                                ]}
+                            },"required":["template"]},
+                        }),
+                    ),
+                    "openai-elicitation-form" => (
+                        "openai/elicitation/create",
+                        json!({
+                            "mode":"form","_meta":{"example/request":"template-picker"},
+                            "message":"Choose a template",
+                            "requestedSchema":{"type":"object","properties":{
+                                "template":{"type":"string","title":"Template"}
+                            },"required":["template"]},
+                        }),
+                    ),
+                    "strict" | "strict-persistent" => {
+                        let mut meta = json!({"codex_strict_auto_review":true});
+                        if scenario == "strict-persistent" {
+                            meta["persist"] = json!("session");
+                        }
+                        (
+                            "elicitation/create",
+                            json!({
+                                "mode":"form","message":"Strict automated review","_meta":meta,
+                                "requestedSchema":{"type":"object","properties":{}},
+                            }),
+                        )
+                    }
+                    _ => (
+                        "elicitation/create",
+                        match scenario {
+                            "url" => json!({
+                                "mode":"url","message":"Open the local test page",
+                                "url":"https://example.invalid/form","elicitationId":"fixture-url",
+                            }),
+                            "empty" => json!({
+                                "mode":"form","message":"Confirm",
+                                "requestedSchema":{"type":"object","properties":{}},
+                            }),
+                            _ => json!({
+                                "message":"Confirm the default values",
+                                "_meta":{"progressToken":"internal","fixture":"request"},
+                                "requestedSchema":{"type":"object","properties":{
+                                    "name":{"type":"string","default":"John Doe"},
+                                    "confirmed":{"type":"boolean","default":true}
+                                },"required":["confirmed"]}
+                            }),
+                        },
+                    ),
                 };
-                json!({"id":"elicitation","method":"elicitation/create","params":params})
+                json!({"id":"elicitation","method":method,"params":params})
             }
             Some("notifications/initialized" | "notifications/cancelled") => continue,
             Some(_) => json!({"id":id,"error":{"code":-32601,"message":"Unknown method"}}),

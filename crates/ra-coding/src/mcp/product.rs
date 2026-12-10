@@ -178,7 +178,9 @@ fn product_mcp_server(
         .with_require_approval(approval_policy(config));
     let binding_options = options.clone();
     let options = match owner {
-        Some(owner) => options.with_elicitation(owner.sender(name)),
+        Some(owner) => options
+            .with_elicitation(owner.sender(name))
+            .with_extensions(owner.mcp_server_extensions().iter()),
         None => options,
     };
     let oauth = oauth.and_then(|policy| {
@@ -216,6 +218,7 @@ fn product_mcp_server(
         config,
         registration.connection_identity(),
         oauth.as_ref(),
+        owner.map(|owner| owner.mcp_server_extensions()),
     );
     registration.oauth = oauth_factory.map(|factory| super::OAuthReuse {
         factory,
@@ -523,6 +526,7 @@ fn tool_catalog_key(
     config: &ProductServerConfig,
     identity: Option<&str>,
     oauth: Option<&ProductOAuth>,
+    elicitation_extensions: Option<&ra_protocol::server::ClientMcpExtensions>,
 ) -> Option<CacheKey> {
     // Stored OAuth credentials, or an unreadable store, give the catalog a user identity the
     // configuration cannot represent.
@@ -539,9 +543,17 @@ fn tool_catalog_key(
     {
         return None;
     }
+    let client_context = serde_json::to_string(&(
+        elicitation_extensions.is_some(),
+        elicitation_extensions
+            .map(|extensions| extensions.iter().collect::<BTreeMap<_, _>>())
+            .unwrap_or_default(),
+    ))
+    .ok()?;
     Some(CacheKey {
         server: name.to_owned(),
         connection_identity: identity?.to_owned(),
+        client_context,
     })
 }
 

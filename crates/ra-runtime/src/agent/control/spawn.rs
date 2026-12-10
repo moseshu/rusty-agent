@@ -66,6 +66,7 @@ pub struct SpawnedAgentRequest<'a> {
     session_id: &'a SessionId,
     parent_session_id: Option<&'a SessionId>,
     forked: bool,
+    config: &'a RunConfig,
 }
 
 impl<'a> SpawnedAgentRequest<'a> {
@@ -76,6 +77,7 @@ impl<'a> SpawnedAgentRequest<'a> {
         session_id: &'a SessionId,
         parent_session_id: Option<&'a SessionId>,
         forked: bool,
+        config: &'a RunConfig,
     ) -> Self {
         Self {
             path,
@@ -84,6 +86,7 @@ impl<'a> SpawnedAgentRequest<'a> {
             session_id,
             parent_session_id,
             forked,
+            config,
         }
     }
 
@@ -125,6 +128,11 @@ impl<'a> SpawnedAgentRequest<'a> {
     #[must_use]
     pub const fn agent_type(&self) -> Option<&AgentId> {
         self.agent_type
+    }
+
+    /// The run configuration the spawned session inherits before the host installs its services.
+    pub const fn config(&self) -> &RunConfig {
+        self.config
     }
 }
 

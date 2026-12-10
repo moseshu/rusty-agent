@@ -19,9 +19,9 @@
 //!
 //! In a thread with product hooks, every spawned agent — whatever declaration it runs — also gets
 //! what Codex's spawned session builds for itself: hooks of its own, built from the configuration
-//! its parent's hooks run with now, reporting its own session and transcript, with an MCP executor
-//! naming its thread, executor hooks of its own, and, when the thread runs a managed network
-//! proxy, a proxy and approval service of its own started from its parent's. They replace what its
+//! its parent's hooks run with now, reporting its own session and transcript. Product-managed MCP
+//! connections belong to that session. It also gets executor hooks and, when the thread runs a
+//! managed network proxy, a proxy and approval service started from its parent's. They replace what its
 //! runs would otherwise inherit from the run that spawned it, and they are released when the agent
 //! is closed.
 
@@ -144,20 +144,24 @@ impl CodingSpawnedAgents {
         } else {
             SessionStartSource::Startup
         };
-        let hooks = match parent_hooks {
+        let (hooks, mcp) = match parent_hooks {
             Some(parent_hooks) => {
                 let identity = crate::hooks::ChildHookIdentity::spawned(
                     request.agent_type().map(AgentId::as_str),
                     start,
                     parent_hooks.runtime(),
                 );
-                Some(Arc::new(
-                    parent_hooks
-                        .spawn_child(request.session_id().clone(), identity, &self.host)
-                        .map_err(|error| ra_core::error::Error::config(error.to_string()))?,
+                let (hooks, mcp) = Box::pin(parent_hooks.spawn_child(
+                    request.session_id().clone(),
+                    identity,
+                    &self.host,
+                    request.config(),
                 ))
+                .await
+                .map_err(|error| ra_core::error::Error::config(error.to_string()))?;
+                (Some(Arc::new(hooks)), mcp)
             }
-            None => None,
+            None => (None, None),
         };
         let network_proxy = match parent_proxy {
             Some(proxy) => Some(
@@ -171,15 +175,11 @@ impl CodingSpawnedAgents {
             ),
             None => None,
         };
-        let child = Arc::new(ChildSession {
+        Ok(Some(Arc::new(ChildSession {
             hooks,
             network_proxy,
-        });
-        self.children
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(request.session_id().clone(), Arc::downgrade(&child));
-        Ok(Some(child))
+            mcp,
+        })))
     }
 }
 
@@ -212,6 +212,8 @@ impl SpawnedAgentFactory for CodingSpawnedAgents {
     }
 
     async fn prepare(&self, request: SpawnedAgentRequest<'_>) -> Result<PreparedSpawnedAgent> {
+        let session = Box::pin(self.child_session(&request)).await?;
+        let mcp = session.as_ref().and_then(|session| session.mcp.as_ref());
         let (prepared, processes) = if request
             .agent_type()
             .is_some_and(|kind| !self.owns_agent_type(kind))
@@ -223,25 +225,43 @@ impl SpawnedAgentFactory for CodingSpawnedAgents {
                 None,
             )
         } else {
-            let host = self.host.for_spawned_agent();
-            let assembled = assemble_agent(
+            let mut host = self.host.for_spawned_agent();
+            if let Some(mcp) = mcp {
+                host = host.with_mcp_runtime(Arc::clone(mcp));
+            }
+            let assembled = match assemble_agent(
                 self.id.clone(),
                 self.name.clone(),
                 &self.role,
                 &host,
                 self.profile,
             )
-            .await?;
+            .await
+            {
+                Ok(assembled) => assembled,
+                Err(error) => {
+                    // The session is built first because the agent assembles over its MCP
+                    // connections; a refused assembly releases it before reporting the error.
+                    if let Some(session) = &session {
+                        session.shutdown().await;
+                    }
+                    return Err(error);
+                }
+            };
             (
                 PreparedSpawnedAgent::new(assembled.agent)
                     .with_prepared_capabilities(assembled.capabilities, assembled.capability_tools),
                 Some(Arc::clone(host.process_manager())),
             )
         };
-        // Built last, after anything that can fail, so a refused preparation leaves nothing of the
-        // agent's services to release.
-        let session = self.child_session(&request).await?;
+        if let Some(mcp) = mcp {
+            mcp.start_background();
+        }
         let mut prepared = if let Some(session) = &session {
+            self.children
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(request.session_id().clone(), Arc::downgrade(session));
             let session = Arc::clone(session);
             prepared.with_run_config(move |config| session.install(config))
         } else {
@@ -264,6 +284,8 @@ struct ChildSession {
     hooks: Option<Arc<CodingThreadHooks>>,
     /// Its own managed network proxy and approval service, which its session state hangs on.
     network_proxy: Option<Arc<crate::thread_settings::ThreadNetworkProxy>>,
+    /// The MCP connections own their session's elicitation and approval context.
+    mcp: Option<Arc<crate::mcp::CodingMcpRuntime>>,
 }
 
 impl ChildSession {
@@ -282,8 +304,19 @@ impl ChildSession {
             _ => config,
         };
         match &self.hooks {
-            Some(hooks) => hooks.install(config),
+            Some(hooks) => hooks.install_spawned(config),
             None => config,
+        }
+    }
+
+    /// Releases the agent's own services: its hooks, with the MCP connections their refresh owns,
+    /// and its managed network proxy.
+    async fn shutdown(&self) {
+        if let Some(hooks) = &self.hooks {
+            ra_protocol::server::ThreadProductRuntime::close(hooks.as_ref()).await;
+        }
+        if let Some(proxy) = &self.network_proxy {
+            proxy.stop();
         }
     }
 }
@@ -302,12 +335,7 @@ impl SpawnedAgentResources for SpawnedResources {
             processes.terminate_background_terminals().await;
         }
         if let Some(session) = &self.session {
-            if let Some(hooks) = &session.hooks {
-                ra_protocol::server::ThreadProductRuntime::close(hooks.as_ref()).await;
-            }
-            if let Some(proxy) = &session.network_proxy {
-                proxy.stop();
-            }
+            session.shutdown().await;
         }
     }
 

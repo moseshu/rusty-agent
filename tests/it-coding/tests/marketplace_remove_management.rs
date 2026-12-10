@@ -52,6 +52,37 @@ fn remove_marketplace_sync_removes_config_and_installed_root() {
     assert!(!installed_root.exists());
 }
 
+// Codex's "snapshot only" case: an installed marketplace with no user config entry is removed
+// without creating `config.toml`.
+#[test]
+fn remove_marketplace_sync_removes_snapshot_only_without_creating_config() {
+    let codex_home = TempDir::new().unwrap();
+    let installed_root = marketplace_install_root(codex_home.path()).join("debug");
+    fs::create_dir_all(installed_root.join(".agents/plugins")).unwrap();
+    fs::write(
+        installed_root.join(".agents/plugins/marketplace.json"),
+        "{}",
+    )
+    .unwrap();
+
+    let outcome = remove_marketplace_sync(
+        codex_home.path(),
+        &ConfigLayerStack::default(),
+        MarketplaceRemoveRequest {
+            marketplace_name: "debug".to_string(),
+        },
+    )
+    .unwrap();
+
+    assert_eq!(outcome.marketplace_name, "debug");
+    assert_eq!(
+        outcome.removed_installed_root,
+        Some(AbsolutePathBuf::try_from(installed_root.clone()).unwrap())
+    );
+    assert!(!codex_home.path().join(CONFIG_TOML_FILE).exists());
+    assert!(!installed_root.exists());
+}
+
 #[test]
 fn remove_marketplace_sync_rejects_unknown_marketplace() {
     let codex_home = TempDir::new().unwrap();

@@ -32,6 +32,31 @@ pub enum McpServerElicitationRequest {
         /// The schema for the requested input.
         requested_schema: Value,
     },
+    /// Requests input through the legacy `openai/form` MCP extension. Codex plans to retire it
+    /// in favor of `openai/elicitation/create`.
+    #[serde(rename = "openai/form", rename_all = "camelCase")]
+    OpenAiForm {
+        /// Optional request metadata.
+        #[serde(rename = "_meta")]
+        meta: Option<Value>,
+        /// Question shown to the client.
+        message: String,
+        /// The schema for the requested input, which may use extension field types such as
+        /// `openai/imagePicker`.
+        requested_schema: Value,
+    },
+    /// Requests input through the form mode of the `openai/elicitation` MCP extension.
+    #[serde(rename = "openaiForm", rename_all = "camelCase")]
+    OpenAiElicitationForm {
+        /// Optional request metadata.
+        #[serde(rename = "_meta")]
+        meta: Option<Value>,
+        /// Question shown to the client.
+        message: String,
+        /// The schema for the requested input, which may use extension field types such as
+        /// `openai/imagePicker`.
+        requested_schema: Value,
+    },
     /// Requests an interaction at a server-provided URL.
     #[serde(rename_all = "camelCase")]
     Url {

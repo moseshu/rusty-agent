@@ -83,11 +83,11 @@ pub(crate) struct ConnectionSessionState {
 
 /// What a connection declared in its `initialize`: Codex's `InitializedConnectionSessionState`.
 ///
-/// The standard MCP form capability is captured when a user thread is loaded.
+/// The client's MCP extensions are captured when a thread is loaded.
 #[derive(Debug)]
 struct InitializedConnectionSessionState {
     experimental_api_enabled: bool,
-    standard_form_input: bool,
+    client_mcp_extensions: super::ClientMcpExtensions,
     opted_out_notification_methods: HashSet<String>,
     // Codex hands the client's name and version to the thread methods, which are not ported yet.
     #[allow(dead_code)]
@@ -218,9 +218,12 @@ impl MessageProcessor {
             .unwrap_or_else(PoisonError::into_inner) = Some(factory);
     }
 
-    fn thread_method_context(&self, standard_form_input: bool) -> ThreadMethodContext<'_> {
+    fn thread_method_context(
+        &self,
+        client_mcp_extensions: super::ClientMcpExtensions,
+    ) -> ThreadMethodContext<'_> {
         ThreadMethodContext {
-            standard_form_input,
+            client_mcp_extensions,
             history: &self.history,
             factory: self
                 .thread_factory
@@ -385,7 +388,7 @@ impl MessageProcessor {
         // connection makes for the whole server; it is per connection there as here.
         let (client_info, capabilities) = params.into_parts();
         let capabilities = capabilities.unwrap_or_default();
-        let standard_form_input = capabilities.supports_standard_form_input();
+        let client_mcp_extensions = capabilities.client_mcp_extensions();
         let (explicit_gateway_oauth, experimental_api_enabled, opt_out_notification_methods) =
             capabilities.into_parts();
         let (name, version) = client_info.into_name_and_version();
@@ -400,7 +403,7 @@ impl MessageProcessor {
         if session
             .initialize(InitializedConnectionSessionState {
                 experimental_api_enabled,
-                standard_form_input,
+                client_mcp_extensions,
                 opted_out_notification_methods: opt_out_notification_methods.into_iter().collect(),
                 app_server_client_name: name,
                 client_version: version,
@@ -503,10 +506,14 @@ impl MessageProcessor {
         session: Arc<ConnectionSessionState>,
     ) {
         let rpc_gate = &session.rpc_gate;
-        let standard_form_input = session
-            .initialized
-            .get()
-            .is_some_and(|state| state.standard_form_input);
+        // Only the thread-loading methods bind the connection's extensions to a thread.
+        let client_mcp_extensions = || {
+            session
+                .initialized
+                .get()
+                .map(|state| state.client_mcp_extensions.clone())
+                .unwrap_or_default()
+        };
         if let Some(request) = client_request.plugin_request() {
             let result = match self.plugins.get() {
                 Ok(control)
@@ -686,7 +693,7 @@ impl MessageProcessor {
                 let result = Box::pin(self.thread_processor.thread_start(
                     request_id.clone(),
                     params,
-                    &self.thread_method_context(standard_form_input),
+                    &self.thread_method_context(client_mcp_extensions()),
                 ))
                 .await;
                 self.finish_turn_method(request_id, result).await;
@@ -697,7 +704,7 @@ impl MessageProcessor {
                 let result = Box::pin(self.thread_processor.thread_resume(
                     request_id.clone(),
                     params,
-                    &self.thread_method_context(standard_form_input),
+                    &self.thread_method_context(client_mcp_extensions()),
                 ))
                 .await;
                 self.finish_turn_method(request_id, result).await;
@@ -708,7 +715,7 @@ impl MessageProcessor {
                 let result = Box::pin(self.thread_processor.thread_fork(
                     request_id.clone(),
                     params,
-                    &self.thread_method_context(standard_form_input),
+                    &self.thread_method_context(client_mcp_extensions()),
                 ))
                 .await;
                 self.finish_turn_method(request_id, result).await;

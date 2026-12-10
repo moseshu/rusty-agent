@@ -19,6 +19,9 @@ const TTL: Duration = Duration::from_mins(30);
 pub(super) struct CacheKey {
     pub(super) server: String,
     pub(super) connection_identity: String,
+    /// The client's elicitation capability and MCP extensions, which Codex hashes into its
+    /// catalog identity because a server may list tools differently for them.
+    pub(super) client_context: String,
 }
 
 #[derive(Default)]

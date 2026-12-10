@@ -59,6 +59,31 @@ pub(crate) struct ThreadExecutorMcp {
     pub(crate) readiness: ExecutorMcpReadiness,
 }
 
+pub(crate) struct SpawnedMcp {
+    pub(crate) runtime: Arc<CodingMcpRuntime>,
+    config: Config,
+    generation: ThreadConfigGeneration,
+    executor_mcp: Option<ThreadExecutorMcp>,
+}
+
+impl SpawnedMcp {
+    pub(crate) fn refresh(
+        self,
+        parent: &ThreadConfigRefresh,
+        hooks: Arc<ProductHookRuntime>,
+    ) -> Arc<ThreadConfigRefresh> {
+        Arc::new(ThreadConfigRefresh::new(
+            self.config,
+            self.generation,
+            parent.builder.clone(),
+            Arc::clone(&parent.plugins),
+            hooks,
+            Some(self.runtime),
+            self.executor_mcp,
+        ))
+    }
+}
+
 /// Serializes refresh and turn activation under the same configuration owner.
 pub(crate) struct ThreadConfigRefresh {
     hooks: Arc<ProductHookRuntime>,
@@ -202,8 +227,75 @@ impl ThreadConfigRefresh {
         plugins: &PluginServices,
         remote_mcp: Option<Arc<ra_executor::EnvironmentManager>>,
         discovery: Option<&ThreadExecutorMcp>,
+        client_mcp_extensions: ra_protocol::server::ClientMcpExtensions,
     ) -> ra_core::error::Result<Arc<CodingMcpRuntime>> {
-        let owner = Arc::new(crate::mcp::ElicitationOwner::default());
+        let owner = Arc::new(crate::mcp::ElicitationOwner::new(&client_mcp_extensions));
+        Self::build_mcp_for_owner(config, plugins, remote_mcp, discovery, owner).await
+    }
+
+    /// Creates a spawned session's MCP connections from the thread configuration and the
+    /// selected environments the new session inherits.
+    pub(crate) async fn build_spawned_mcp(
+        &self,
+        session_id: &SessionId,
+        run_config: &ra_runtime::runner::RunConfig,
+    ) -> ra_core::error::Result<Option<SpawnedMcp>> {
+        let Some(parent) = &self.mcp else {
+            return Ok(None);
+        };
+        let Some(owner) = &parent.elicitation_owner else {
+            return Ok(None);
+        };
+        let settings = run_config
+            .app_context()
+            .and_then(|context| {
+                context.downcast_ref::<crate::thread_settings::CodingThreadSettings>()
+            })
+            .ok_or_else(|| {
+                ra_core::error::Error::config("spawned MCP session requires coding thread settings")
+            })?;
+        let (config, generation) = {
+            let state = self.state.lock().await;
+            (state.config.clone(), state.generation)
+        };
+        let discovery = self.discovery.as_ref().map(|discovery| {
+            let discovery = discovery.for_spawned_session();
+            let selection = ExecutorMcpSelection::new(
+                &settings.environments,
+                &settings.selected_capability_roots,
+                settings.permissions_state().permission_profile().clone(),
+            );
+            let readiness = ExecutorMcpReadiness::capture(&discovery, &selection);
+            ThreadExecutorMcp {
+                discovery,
+                selection,
+                readiness,
+            }
+        });
+        let runtime = Self::build_mcp_for_owner(
+            &config,
+            &self.plugins,
+            parent.remote_mcp.clone(),
+            discovery.as_ref(),
+            owner.for_spawned_session(session_id),
+        )
+        .await?;
+        runtime.set_oauth_login_invalidation(self.plugins.oauth_login_invalidation());
+        Ok(Some(SpawnedMcp {
+            runtime,
+            config,
+            generation,
+            executor_mcp: discovery,
+        }))
+    }
+
+    async fn build_mcp_for_owner(
+        config: &Config,
+        plugins: &PluginServices,
+        remote_mcp: Option<Arc<ra_executor::EnvironmentManager>>,
+        discovery: Option<&ThreadExecutorMcp>,
+        owner: Arc<crate::mcp::ElicitationOwner>,
+    ) -> ra_core::error::Result<Arc<CodingMcpRuntime>> {
         let plan = mcp_plan(
             config,
             plugins,

@@ -70,6 +70,7 @@ mod answers;
 mod approval_requests;
 mod approvals;
 mod background_terminals;
+mod client_mcp_extensions;
 mod connection_cleanup;
 mod connection_rpc_gate;
 mod dynamic_tool_calls;
@@ -105,6 +106,10 @@ mod user_input_requests;
 
 pub use self::approvals::ReviewDecision;
 pub use self::background_terminals::{BackgroundTerminalInfo, ThreadBackgroundTerminals};
+pub use self::client_mcp_extensions::{
+    ClientMcpExtensions, MCP_APP_UI_EXTENSION_ID, OPENAI_ELICITATION_EXTENSION_ID,
+    OPENAI_FORM_EXTENSION_ID, OPENAI_STANDARD_FORM_INPUT_EXTENSION_ID,
+};
 pub use self::gateway_oauth::GatewayOAuth;
 pub use self::mcp::McpOAuthLoginStart;
 pub use self::mcp::McpRuntimeControl;

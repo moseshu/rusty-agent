@@ -98,6 +98,10 @@ impl ThreadMcpDiscovery {
         }
     }
 
+    pub(crate) fn for_spawned_session(&self) -> Self {
+        Self::new(Arc::clone(&self.capabilities))
+    }
+
     pub(crate) async fn resolve_executors(
         &self,
         deferred: bool,

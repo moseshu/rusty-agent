@@ -379,14 +379,18 @@ impl ThreadExecutorHooks {
     }
 
     /// The executor hooks of a spawned agent whose hooks are `runtime`: the same environments,
-    /// discovery cache, configuration and MCP runtime, with steps of its own, captured and found by
+    /// discovery cache and configuration, with steps of its own, captured and found by
     /// the agent's own turns.
-    pub(crate) fn for_runtime(&self, runtime: &Arc<ProductHookRuntime>) -> Arc<Self> {
+    pub(crate) fn for_runtime(
+        &self,
+        runtime: &Arc<ProductHookRuntime>,
+        mcp: Option<Arc<crate::mcp::CodingMcpRuntime>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             runtime: Arc::downgrade(runtime),
             discovery: Arc::clone(&self.discovery),
             config: Arc::clone(&self.config),
-            mcp: self.mcp.clone(),
+            mcp,
             steps: Mutex::new(HashMap::new()),
         })
     }

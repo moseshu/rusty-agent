@@ -737,7 +737,11 @@ impl AgentControl {
     pub fn running_run(&self, session_id: &SessionId) -> Option<(RunId, RunConfig)> {
         let node = self.tree.node_of_session(session_id)?;
         let child = node.child.as_ref()?;
+        let state = lock(&child.state);
         let run_id = child.running_run.borrow().clone()?;
+        if state.current_run.as_ref()?.is_cancelled() {
+            return None;
+        }
         Some((run_id, child.environment.config.clone()))
     }
 
@@ -1255,14 +1259,15 @@ impl AgentControlPort for AgentHandle {
         let reservation = tree.reserve(&self.node, &path, &session_id)?;
         let mut guard = SpawnGuard::new(&tree, Arc::clone(&reservation));
         let prepared = tree
-            .prepare_spawned(
+            .prepare_spawned(SpawnedAgentRequest::new(
                 &path,
-                agent,
+                &agent,
                 request.agent_type(),
                 &session_id,
                 self.node.session_id.get(),
                 request.fork_mode().is_some(),
-            )
+                &config,
+            ))
             .await?;
         let config = prepared.configure_run(config, parent.initial_agent());
         let (agent, resources) = prepared.into_parts();
@@ -1669,31 +1674,15 @@ impl Tree {
     /// spawned-agent factory's answer, or the resolved declaration as it is without one.
     async fn prepare_spawned(
         &self,
-        path: &AgentPath,
-        agent: Arc<AgentSpec>,
-        agent_type: Option<&AgentId>,
-        session_id: &SessionId,
-        parent_session_id: Option<&SessionId>,
-        forked: bool,
+        request: SpawnedAgentRequest<'_>,
     ) -> Result<PreparedSpawnedAgent, AgentControlError> {
         let Some(factory) = self.spawned_agent_factory.get() else {
-            return Ok(PreparedSpawnedAgent::new(agent));
+            return Ok(PreparedSpawnedAgent::new(Arc::clone(request.agent())));
         };
-        factory
-            .prepare(SpawnedAgentRequest::new(
-                path,
-                &agent,
-                agent_type,
-                session_id,
-                parent_session_id,
-                forked,
-            ))
-            .await
-            .map_err(|error| {
-                AgentControlError::Unsupported(format!(
-                    "agent `{path}` could not be prepared: {error}"
-                ))
-            })
+        factory.prepare(request).await.map_err(|error| {
+            let path = request.path();
+            AgentControlError::Unsupported(format!("agent `{path}` could not be prepared: {error}"))
+        })
     }
 
     /// Reserves `path` below `caller` for the agent of `session_id`, unless the tree is shut down,

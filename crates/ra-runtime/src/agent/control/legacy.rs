@@ -20,7 +20,7 @@ use ra_core::{
 
 use super::{
     AgentHandle, AgentNode, ChildEnvironment, ChildRuntime, Commit, DEPTH_LIMIT_REACHED, ParentRun,
-    SpawnGuard, Tree, closed_error, lock, spawned_declaration,
+    SpawnGuard, SpawnedAgentRequest, Tree, closed_error, lock, spawned_declaration,
 };
 
 pub(super) struct ResidentLimits {
@@ -421,14 +421,15 @@ impl Tree {
         let reservation = self.reserve(caller, &path, target)?;
         let mut guard = SpawnGuard::new(self, Arc::clone(&reservation));
         let prepared = self
-            .prepare_spawned(
+            .prepare_spawned(SpawnedAgentRequest::new(
                 &path,
-                agent,
+                &agent,
                 agent_type.as_ref(),
                 target,
                 caller.session_id.get(),
                 false,
-            )
+                parent.config(),
+            ))
             .await?;
         let config = prepared.configure_run(parent.config().clone(), parent.initial_agent());
         let (agent, resources) = prepared.into_parts();

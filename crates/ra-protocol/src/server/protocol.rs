@@ -1164,7 +1164,10 @@ impl ClientInfo {
 
 /// What the client declares it can take: Codex's `InitializeCapabilities`.
 ///
-/// The standard form extension opts user-created threads into interactive forms in full access.
+/// The supported `extensions`, with the legacy `mcpServerOpenaiFormElicitation` opt-in folded in,
+/// are bound to the threads this connection loads: the standard form extension opts user-created
+/// threads into interactive forms in full access, and the others are advertised to their MCP
+/// servers.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1174,6 +1177,9 @@ pub struct InitializeCapabilities {
     #[serde(default)]
     experimental_api: bool,
     opt_out_notification_methods: Option<Vec<String>>,
+    /// Legacy opt-in for the `openai/form` MCP extension; new clients declare it in `extensions`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    mcp_server_openai_form_elicitation: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     extensions: Option<serde_json::Map<String, serde_json::Value>>,
 }
@@ -1228,10 +1234,12 @@ impl InitializeCapabilities {
         self.opt_out_notification_methods.as_deref()
     }
 
-    pub(crate) fn supports_standard_form_input(&self) -> bool {
-        self.extensions
-            .as_ref()
-            .is_some_and(|extensions| extensions.contains_key("openai/standard-form-input"))
+    /// The supported MCP extensions the client declared, with the legacy form opt-in folded in.
+    pub(crate) fn client_mcp_extensions(&self) -> super::ClientMcpExtensions {
+        super::client_mcp_extensions::client_mcp_extensions(
+            self.extensions.as_ref(),
+            self.mcp_server_openai_form_elicitation,
+        )
     }
 
     pub(crate) fn into_parts(self) -> (bool, bool, Vec<String>) {

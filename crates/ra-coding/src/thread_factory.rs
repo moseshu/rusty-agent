@@ -209,7 +209,7 @@ impl CodingThreadFactory {
                 host,
                 request.thread_id().clone(),
                 generation,
-                Some((request.policy(), request.session_source())),
+                Some(request),
                 hook_role(request),
             ))
             .await

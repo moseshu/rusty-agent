@@ -24,6 +24,7 @@ ra-protocol = { path = "../../crates/ra-protocol", features = ["test-api"] }
 ra-mcp = { path = "../../crates/ra-mcp", features = ["oauth", "test-api"] }
 ra-core = { path = "../../crates/ra-core" }
 ra-runtime = { path = "../../crates/ra-runtime" }
+ra-session = { path = "../../crates/ra-session", features = ["test-api"] }
 ra-tools = { path = "../../crates/ra-tools" }
 ra-model = { path = "../../crates/ra-model", features = ["anthropic"] }
 wiremock = "0.6"

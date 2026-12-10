@@ -953,8 +953,48 @@ stdio operations can proceed concurrently. Streamable HTTP retains its existing 
 stream inactivity timeout. Host-supplied shared runtimes have no single app-server thread owner
 and their product registrations do not advertise server elicitation.
 
-Codex's OpenAI form extensions and modern `input_required` continuations remain pending.
-A strict automatic review request receives Codex's decline for an unavailable reviewer.
+The supported `extensions` a client declares in `initialize` (`openai/form`,
+`openai/elicitation`, `openai/standard-form-input` and `io.modelcontextprotocol/ui`) are kept, and
+the legacy `mcpServerOpenaiFormElicitation: true` adds `openai/form`. Unrelated extensions are
+dropped. Only the `form` mode of `openai/elicitation` is kept. As in Codex, the extensions of the
+connection that starts, resumes from storage, or forks a thread stay bound to that thread. A
+connection that later resumes the loaded thread does not change them. They are advertised in the
+`initialize` of the thread's MCP servers, except the client-only `openai/standard-form-input`.
+`openai/form` and `openai/elicitation/create` (form mode) server requests are answered only when
+their extension was advertised. Otherwise they get "method not found". They reach the client as
+`mcpServer/elicitation/request` with mode `openai/form` or `openaiForm`, and their schema passes
+through unchanged. Under a full-access profile, only an `openaiForm` request with properties is
+surfaced for standard form input. `openai/form` follows the approval policy alone. The advertised
+extensions are part of the shared tool-catalog cache key.
+
+`McpClientOptions::with_extensions` sets the advertised extensions. Codex always binds an
+elicitation handler; here `openai/form` and `openai/elicitation` are advertised only when
+`with_elicitation` binds one, so a client is never offered forms it cannot answer. Only the `form`
+mode of `openai/elicitation` is advertised, and the extension is left out when it declares no
+`form` mode. `SendElicitation` now receives
+an `ra_mcp::client::Elicitation` instead of `ElicitRequestParams`; standard requests arrive as
+`Elicitation::Mcp`. `ThreadFactoryRequest::client_mcp_extensions` exposes the loading connection's
+`ClientMcpExtensions`.
+
+The `userVerification` mode of Codex's `openai/elicitation` belongs to its host-owned Apps
+service and is not ported. Modern `input_required` continuations remain pending.
+
+A strict automatic review request never reaches the client. As in Codex, an active turn with Full
+Access accepts a standard form with no fields with empty content and
+`_meta.approvals_reviewer = "auto_review"`, before any Guardian configuration check and without a
+model call. Full Access means approval policy `never`, no sandbox, and every selected environment
+ready: a remote environment still starting under `deferred_executor`, or one that failed to start,
+rules it out. Environments have no permission profile of their own here and inherit the thread's.
+Product-configured spawned agents open session-owned MCP connections with the inherited client
+extensions. Their strict requests use the spawned agent's active run, approval policy, and selected
+environments even when the parent has started a turn under a different policy. The spawned
+connections participate in product configuration refresh and close with the agent.
+A request that arrives between turns is declined, as Codex's reviewer requires an active turn.
+Every other strict request receives Codex's strict decline. Codex also declines
+outright when Guardian is disabled by config or requirements, when the auto reviewer is not
+allowed, and when the request asks for session persistence; its remaining cases run a Guardian
+model review, which is not ported, so they are declined here. Codex cancels a request whose turn
+is being interrupted; here that turn is no longer active and the request is declined.
 
 ### Product MCP policy and connection refresh corrections
 
