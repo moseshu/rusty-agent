@@ -14,6 +14,7 @@
 )]
 #![allow(
     clippy::unused_async,
+    clippy::unused_async_trait_impl,
     reason = "Preserve the source asynchronous operation contract."
 )]
 #![allow(

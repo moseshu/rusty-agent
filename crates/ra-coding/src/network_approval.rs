@@ -39,6 +39,7 @@
     clippy::missing_const_for_fn,
     clippy::new_without_default,
     clippy::unused_async,
+    clippy::unused_async_trait_impl,
     clippy::must_use_candidate,
     reason = "Preserve the upstream network approval service records and async contracts."
 )]

@@ -606,9 +606,8 @@ fn replace_plugin_root_using(
             "plugin manifest contents changed during installation staging".to_string(),
         ));
     }
-    let is_agent_plugin = fs::read_to_string(staged_version_root.join("plugin.json"))
-        .ok()
-        .is_some_and(|contents| {
+    let is_agent_plugin =
+        fs::read_to_string(staged_version_root.join("plugin.json")).is_ok_and(|contents| {
             agent_plugin_schema_status(&contents) == AgentPluginSchemaStatus::Supported
         });
     if !is_agent_plugin && let Err(err) = migrate_plugin_commands(&staged_version_root) {

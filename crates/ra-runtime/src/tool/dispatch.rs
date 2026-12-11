@@ -108,6 +108,7 @@ impl ToolDispatchOutcome {
     }
 
     /// What the checks declared on this tool concluded about this call.
+    #[must_use]
     pub const fn guardrails(&self) -> &ToolGuardrailRecords {
         &self.guardrails
     }

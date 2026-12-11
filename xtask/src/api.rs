@@ -4,7 +4,7 @@
 //!
 //! The development plan originally specified `cargo public-api`. It is more precise (it works from
 //! rustdoc JSON and can resolve re-exports and impls) but **requires nightly**, while this
-//! repository pins the toolchain to 1.97.1 stable (`rust-toolchain.toml`). Making CI install a
+//! repository pins the toolchain to 1.99.1 stable (`rust-toolchain.toml`). Making CI install a
 //! second toolchain for one gate costs more than it returns.
 //!
 //! This scans source directly with `syn` instead. **It is less precise**: re-export declarations

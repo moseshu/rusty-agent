@@ -237,6 +237,7 @@ impl<'a> AgentStartInput<'a> {
     }
 
     /// Framework ports available, including the task-state handle.
+    #[must_use]
     pub const fn services(&self) -> &'a ToolServices {
         self.services
     }
@@ -344,6 +345,7 @@ impl<'a> AgentEndInput<'a> {
     }
 
     /// Framework ports available, including the task-state handle.
+    #[must_use]
     pub const fn services(&self) -> &'a ToolServices {
         self.services
     }
@@ -430,6 +432,7 @@ impl<'a> LlmStartInput<'a> {
     }
 
     /// Framework ports available, including the task-state handle.
+    #[must_use]
     pub const fn services(&self) -> &'a ToolServices {
         self.services
     }
@@ -502,6 +505,7 @@ impl<'a> LlmEndInput<'a> {
     }
 
     /// Framework ports available, including the task-state handle.
+    #[must_use]
     pub const fn services(&self) -> &'a ToolServices {
         self.services
     }
@@ -600,6 +604,7 @@ impl<'a> ToolStartInput<'a> {
     }
 
     /// Framework ports available to this call, including the task-state handle.
+    #[must_use]
     pub const fn services(&self) -> &'a ToolServices {
         self.services
     }
@@ -691,6 +696,7 @@ impl<'a> ToolEndInput<'a> {
     }
 
     /// Framework ports the call reached.
+    #[must_use]
     pub const fn services(&self) -> &'a ToolServices {
         self.call.services()
     }
@@ -773,6 +779,7 @@ impl<'a> HandoffInput<'a> {
     }
 
     /// Framework ports available, including the task-state handle.
+    #[must_use]
     pub const fn services(&self) -> &'a ToolServices {
         self.services
     }

@@ -29,7 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # 工具链由 rust-toolchain.toml 固定（1.97.1 + rustfmt/clippy），
+      # 工具链由 rust-toolchain.toml 固定（1.99.1 + rustfmt/clippy），
       # rustup 在首次调用 cargo 时自动安装，无需额外 action。
       - name: 工具链版本
         run: rustc --version && cargo --version && cargo clippy --version

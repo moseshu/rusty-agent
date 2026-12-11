@@ -527,7 +527,6 @@ impl ConfigLayerStack {
     /// Returns enabled config layers from lowest precedence to highest.
     ///
     /// Requirement sources are tracked separately and are not included here.
-    #[must_use]
     pub fn layers_low_to_high(&self) -> impl DoubleEndedIterator<Item = &ConfigLayerEntry> {
         self.all_layers_low_to_high()
             .filter(|layer| !layer.is_disabled())
@@ -536,7 +535,6 @@ impl ConfigLayerStack {
     /// Returns enabled config layers from highest precedence to lowest.
     ///
     /// Requirement sources are tracked separately and are not included here.
-    #[must_use]
     pub fn layers_high_to_low(&self) -> impl DoubleEndedIterator<Item = &ConfigLayerEntry> {
         self.layers_low_to_high().rev()
     }
@@ -545,7 +543,6 @@ impl ConfigLayerStack {
     /// precedence to highest.
     ///
     /// Requirement sources are tracked separately and are not included here.
-    #[must_use]
     pub fn all_layers_low_to_high(&self) -> impl DoubleEndedIterator<Item = &ConfigLayerEntry> {
         self.layers.iter()
     }
@@ -554,7 +551,6 @@ impl ConfigLayerStack {
     /// precedence to lowest.
     ///
     /// Requirement sources are tracked separately and are not included here.
-    #[must_use]
     pub fn all_layers_high_to_low(&self) -> impl DoubleEndedIterator<Item = &ConfigLayerEntry> {
         self.all_layers_low_to_high().rev()
     }

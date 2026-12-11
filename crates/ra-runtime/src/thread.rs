@@ -654,6 +654,7 @@ impl AgentThreadBuilder {
 
     /// The services every turn will be given, for a host to add a port of its own to before the
     /// thread is built.
+    #[must_use]
     pub const fn services(&self) -> &ToolServices {
         &self.services
     }
@@ -706,6 +707,7 @@ impl AgentThreadBuilder {
 
     /// The configuration the thread will run its turns with, for a host adapter to prepare
     /// product settings on before the thread is built.
+    #[must_use]
     pub const fn config(&self) -> &RunConfig {
         &self.config
     }

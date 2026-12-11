@@ -66,11 +66,12 @@ pub(crate) fn run(bless: bool) -> Outcome {
             "稳定前缀与 {}、工具面与 {}、逐档装配与 {} 一致",
             SNAPSHOTS[0], SNAPSHOTS[1], SNAPSHOTS[2]
         )),
-        Ok(_) => Outcome::Fail(vec![format!(
+        Ok(_) => Outcome::Fail(vec![
             "稳定前缀、工具面或逐档装配快照不一致：每一份已缓存的前缀都会因此失效。\
              工具 schema 变更还必须提升 TOOL_SCHEMA_REVISION；确认改动后，运行 \
              `cargo xtask prompt-dump --bless` 让 diff 进 review"
-        )]),
+                .to_string(),
+        ]),
         Err(err) => Outcome::Fail(vec![format!("无法启动 cargo test：{err}")]),
     }
 }

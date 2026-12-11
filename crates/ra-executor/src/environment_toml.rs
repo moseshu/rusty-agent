@@ -13,6 +13,7 @@
 )]
 #![allow(
     clippy::unused_async,
+    clippy::unused_async_trait_impl,
     reason = "Preserve the source asynchronous operation contract."
 )]
 use std::collections::HashMap;

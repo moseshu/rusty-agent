@@ -811,6 +811,7 @@ impl ConfigToml {
     /// profile pipeline, not reconstructed from `sandbox_mode`.
     #[allow(
         clippy::unused_async,
+        clippy::unused_async_trait_impl,
         reason = "Preserve the asynchronous source public API."
     )]
     pub async fn derive_permission_profile(

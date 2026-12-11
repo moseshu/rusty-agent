@@ -697,7 +697,6 @@ impl ExecAttachment {
     }
 
     /// The output stream and the input, by value.
-    #[must_use]
     pub fn into_parts(self) -> (ExecOutputStream, ExecInput) {
         (self.output, self.input)
     }

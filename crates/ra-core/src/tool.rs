@@ -438,6 +438,7 @@ impl<'a> FunctionToolCustomDataContext<'a> {
         }
     }
     /// The invocation context.
+    #[must_use]
     pub const fn tool_context(&self) -> &ToolContext<'a> {
         &self.tool_context
     }

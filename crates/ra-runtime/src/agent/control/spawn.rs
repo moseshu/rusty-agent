@@ -131,6 +131,7 @@ impl<'a> SpawnedAgentRequest<'a> {
     }
 
     /// The run configuration the spawned session inherits before the host installs its services.
+    #[must_use]
     pub const fn config(&self) -> &RunConfig {
         self.config
     }

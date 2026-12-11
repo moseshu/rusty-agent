@@ -966,6 +966,7 @@ impl PausedAgentRun {
     }
 
     /// The run configuration used by the issuing step.
+    #[must_use]
     pub const fn config(&self) -> &RunConfig {
         &self.config
     }

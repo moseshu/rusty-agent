@@ -27,9 +27,9 @@ fn matches_value(matcher: &McpServerValueMatcher, candidate: &str) -> bool {
     match matcher {
         McpServerValueMatcher::Exact { value } => candidate == value,
         McpServerValueMatcher::Prefix { value } => candidate.starts_with(value),
-        McpServerValueMatcher::Regex { expression } => compile_full_regex(expression)
-            .ok()
-            .is_some_and(|regex| regex.is_match(candidate)),
+        McpServerValueMatcher::Regex { expression } => {
+            compile_full_regex(expression).is_ok_and(|regex| regex.is_match(candidate))
+        }
     }
 }
 

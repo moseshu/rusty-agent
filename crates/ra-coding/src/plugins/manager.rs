@@ -1601,8 +1601,7 @@ impl PluginsManager {
             .keys()
             .filter(|plugin_key| {
                 PluginId::parse(plugin_key)
-                    .ok()
-                    .is_some_and(|plugin_id| self.store.is_installed(&plugin_id))
+                    .is_ok_and(|plugin_id| self.store.is_installed(&plugin_id))
             })
             .cloned()
             .collect::<HashSet<_>>();

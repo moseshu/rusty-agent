@@ -408,7 +408,7 @@ fn headers_match(header_constraints: &[HeaderConstraint], req: &Request) -> bool
         }
 
         actual.iter().any(|value| {
-            value.to_str().ok().is_some_and(|candidate| {
+            value.to_str().is_ok_and(|candidate| {
                 constraint
                     .allowed_values
                     .iter()

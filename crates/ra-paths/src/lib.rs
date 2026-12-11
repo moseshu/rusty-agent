@@ -602,8 +602,10 @@ impl PathUri {
                 use std::os::windows::ffi::OsStringExt;
                 path_bytes.len().is_multiple_of(2).then(|| {
                     let path_wide = path_bytes
-                        .chunks_exact(2)
-                        .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|bytes| u16::from_le_bytes(*bytes))
                         .collect::<Vec<_>>();
                     std::path::PathBuf::from(std::ffi::OsString::from_wide(&path_wide))
                 })
@@ -833,7 +835,9 @@ fn infer_opaque_path_convention(path_bytes: &[u8]) -> Option<PathConvention> {
     }
 
     let mut path_wide = path_bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]));
     let first = path_wide.next()?;
     let second = path_wide.next()?;
@@ -1052,7 +1056,6 @@ impl PathConvention {
     ///
     /// This does not validate the path or require it to be absolute. POSIX paths split on `/`,
     /// while Windows paths split on both `\\` and `/`. Empty segments are retained.
-    #[must_use]
     pub fn path_segments(self, path: &str) -> impl DoubleEndedIterator<Item = &str> {
         path.split(move |character| match self {
             Self::Posix => character == '/',

@@ -62,6 +62,7 @@ impl ToolServices {
     /// For a borrowed view whose services are optional: a default that allocated would make
     /// constructing one fallible, and a default that borrowed a local would not outlive the
     /// construction. Nothing is installed, so every port answers `None`.
+    #[must_use]
     pub fn none() -> &'static Self {
         static NONE: ToolServices = ToolServices::new();
         &NONE

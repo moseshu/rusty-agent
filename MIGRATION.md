@@ -7,6 +7,12 @@ with what to do about it. Upgrade all crates together: crates from two tags are 
 
 ## Unreleased
 
+### Rust 1.99.1 is the minimum supported version
+
+Every crate now declares `rust-version = "1.99.1"`, matching the toolchain pinned in
+`rust-toolchain.toml` and used by CI. It was 1.91, and 1.94.1 for `ra-aws-auth`, `ra-coding` and
+`ra-cli`. Build with Rust 1.99.1 or later; older compilers stop with a version error.
+
 ### Hook event names in management responses
 
 The `eventName` values in `plugin/read` and `hooks/list` now use Codex v2 spellings such as

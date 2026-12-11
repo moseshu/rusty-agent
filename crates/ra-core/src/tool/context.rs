@@ -199,6 +199,7 @@ impl<'a> ToolContext<'a> {
     }
 
     /// Framework ports available to this call.
+    #[must_use]
     pub const fn services(&self) -> &ToolServices {
         self.services
     }

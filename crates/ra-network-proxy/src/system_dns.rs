@@ -42,6 +42,10 @@ impl DnsResolver for SystemDnsResolver {
             .collect())
     }
 
+    #[allow(
+        clippy::unused_async_trait_impl,
+        reason = "DnsResolver declares txt_lookup as async; this resolver rejects it immediately."
+    )]
     async fn txt_lookup(&self, _domain: Domain) -> io::Result<Vec<Vec<u8>>> {
         // TCP connectors only need address lookups. Do not silently fall back to
         // a resolver with different DNS routing for unsupported record types.

@@ -1,0 +1,3 @@
+# Ported from Codex's clippy.toml: the error enums ported from Codex carry richer variants than
+# clippy's default 128-byte `result_large_err` threshold allows.
+large-error-threshold = 256

@@ -182,8 +182,7 @@ fn is_inaccessible_windows_apps_powershell_path(path: &std::path::Path) -> bool 
 fn targets_inaccessible_windows_apps_powershell(path: &std::path::Path) -> bool {
     is_inaccessible_windows_apps_powershell_path(path)
         || std::fs::canonicalize(path)
-            .ok()
-            .is_some_and(|resolved| is_inaccessible_windows_apps_powershell_path(&resolved))
+            .is_ok_and(|resolved| is_inaccessible_windows_apps_powershell_path(&resolved))
 }
 
 fn is_windows_sandbox_compatible_powershell_path(path: &std::path::Path) -> bool {

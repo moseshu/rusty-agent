@@ -113,7 +113,7 @@ as you need them:
 | `ra-sandbox` | Sandbox backends: unix-local and Docker | `docker` connects to a real Docker daemon; `http-sink` posts session events over HTTP |
 
 Take every crate from the same tag. Crates from two tags are two copies of `ra-core`, and
-their types do not interoperate. The crates declare Rust 1.91 as their minimum supported
+their types do not interoperate. The crates declare Rust 1.99.1 as their minimum supported
 version.
 
 On the current checkout, `rusty-agent` provides a unified import surface and a configured
@@ -158,7 +158,7 @@ fields. 0.3.0, in development on `main`, is collecting further changes there as 
 
 ## Building
 
-Requires Rust 1.97.1, pinned in `rust-toolchain.toml`.
+Requires Rust 1.99.1, pinned in `rust-toolchain.toml`.
 
 ```bash
 cargo check --workspace

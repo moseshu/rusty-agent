@@ -492,6 +492,7 @@ impl<'a> UserHookContext<'a> {
         self.cancel
     }
     /// Optional host ports; none of these are serialized into model input.
+    #[must_use]
     pub const fn services(&self) -> &'a ToolServices {
         self.services
     }

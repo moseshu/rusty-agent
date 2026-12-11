@@ -371,7 +371,7 @@ impl EventSeqAllocator {
     /// an identity.
     pub fn allocate(&self) -> Result<u64> {
         self.next
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |val| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |val| {
                 val.checked_add(1)
             })
             .map_err(|_| Error::caller("host event sequence numbers exhausted"))

@@ -670,10 +670,7 @@ fn managed_ca_certificate_lock_path(certificate_path: &Path) -> Option<PathBuf> 
 }
 
 fn open_managed_ca_lock(path: &Path) -> Result<File> {
-    if fs::symlink_metadata(path)
-        .ok()
-        .is_some_and(|metadata| metadata.file_type().is_symlink())
-    {
+    if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
         return Err(anyhow!(
             "refusing to use symlink lock file {}",
             path.display()
@@ -885,10 +882,7 @@ fn sync_parent_dir(_parent: &Path) -> Result<()> {
 }
 
 fn write_atomic_create_new_or_reuse(path: &Path, contents: &[u8], mode: u32) -> Result<()> {
-    if fs::symlink_metadata(path)
-        .ok()
-        .is_some_and(|metadata| metadata.file_type().is_symlink())
-    {
+    if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
         return Err(anyhow!("refusing to reuse symlink {}", path.display()));
     }
     if fs::read(path).ok().as_deref() == Some(contents) {

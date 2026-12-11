@@ -3,8 +3,7 @@ name = "ra-aws-auth"
 description = "AWS credential loading and SigV4 request signing over route-aware HTTP."
 version.workspace = true
 edition.workspace = true
-# aws-config 1.13.1, required to avoid RUSTSEC-2026-0387, needs Rust 1.94.1.
-rust-version = "1.94.1"
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 

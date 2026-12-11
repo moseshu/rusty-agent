@@ -10,11 +10,10 @@ rama-dns = { path = "third_party/rama-dns" }
 [workspace.package]
 version = "0.3.0"
 edition = "2024"
-# 跟着锁文件里真实需要的最低版本走：ra-network-proxy 精确锁定的 rama 0.3.0-alpha.4（与 Codex
-# 同版本）声明 rust-version 1.91.0，经 ra-coding 传到 ra-cli。工具链固定在 1.97.1，这个下限只对
-# 下游消费者有意义。依赖 ra-aws-auth 的 crate（ra-aws-auth、ra-coding、ra-cli）因 aws-config
-# 1.13.1 另行声明 1.94.1。
-rust-version = "1.91"
+# 最低支持版本与 rust-toolchain.toml 固定的工具链一致（1.99.1，与 Codex 当前 main 相同），
+# 承诺的就是 CI 实际验证的版本。所有 crate 继承这一值；依赖自身的下限（rama 0.3.0-alpha.4 的
+# 1.91.0、aws-config 1.13.1 的 1.94.1）都低于它。
+rust-version = "1.99.1"
 license = "Apache-2.0"
 repository = "https://github.com/moseshu/rusty-agent"
 authors = ["moses"]
@@ -187,7 +186,7 @@ http-body-util = "0.1"
 bytes = "1"
 # AWS SDK crates used by Codex aws-auth for credential loading and SigV4 signing.
 # 1.13.1 is the first release on p256 0.14, whose crypto-bigint fixes RUSTSEC-2026-0387; it
-# requires Rust 1.94.1, which the crates that depend on ra-aws-auth declare.
+# requires Rust 1.94.1, below the workspace minimum.
 aws-config = "1.13.1"
 aws-credential-types = "1"
 aws-sigv4 = "1"

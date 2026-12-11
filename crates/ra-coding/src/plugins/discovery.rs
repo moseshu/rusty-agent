@@ -61,12 +61,9 @@ pub fn find_plugin_manifest_path(plugin_root: &Path) -> Option<PathBuf> {
             return None;
         }
         Ok(_) => {
-            if std::fs::read_to_string(&agent_manifest_path)
-                .ok()
-                .is_some_and(|contents| {
-                    agent_plugin_schema_status(&contents) != AgentPluginSchemaStatus::Unrelated
-                })
-            {
+            if std::fs::read_to_string(&agent_manifest_path).is_ok_and(|contents| {
+                agent_plugin_schema_status(&contents) != AgentPluginSchemaStatus::Unrelated
+            }) {
                 return Some(agent_manifest_path);
             }
         }
