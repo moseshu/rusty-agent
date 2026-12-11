@@ -31,7 +31,11 @@ yanked = "deny"
 # deny.toml 的同名例外。age 0.12.1 是最新版，其 p256 0.13 -> elliptic-curve 0.13.8 -> crypto-bigint
 # 0.5.5 没有修复版；本仓只用 age 的 scrypt 口令加密，不做 P-256 运算。zbus 4 链只在 Linux 的
 # keyring/secret-service 下编译。2026-11-18 由维护者明确接受这五条精确例外。
+# 同一条 age 0.12.1 链经 x25519-dalek 2.0.1 锁定 curve25519-dalek ^4，4.x 没有修复
+# RUSTSEC-2026-0620 的版本；该漏洞只在 nightly 构建且 CPU 支持 AVX-512 时触发，本仓固定 stable。
+# 2026-12-11 由维护者明确接受本条精确例外；age 改用 x25519-dalek 3 / curve25519-dalek 5 后撤销。
 ignore = [
+    { id = "RUSTSEC-2026-0620", reason = "Maintainer explicitly accepted this exact exception on 2026-12-11. curve25519-dalek 4.1.3 is reached through ra-secrets -> age 0.12.1 -> x25519-dalek 2.0.1, which requires curve25519-dalek ^4 with no patched 4.x release; for 4.0.0-4.1.3 the AVX-512 backend is only selected on nightly builds running on AVX-512 CPUs, and rust-toolchain.toml pins stable; Codex also pins age 0.12.1; remove when age moves to x25519-dalek 3 / curve25519-dalek 5" },
     { id = "RUSTSEC-2026-0387", reason = "Maintainer explicitly accepted this exact exception on 2026-11-18. crypto-bigint 0.5.5 is reached through ra-secrets -> age 0.12.1 (latest) -> p256 0.13.2 / hpke 0.12 -> elliptic-curve 0.13.8, with no patched 0.5 release; ra-secrets encrypts only with age's scrypt passphrase recipient and never performs P-256 operations; Codex's deny.toml ignores the same advisory for age; remove when age moves to crypto-bigint >=0.7.6" },
     { id = "RUSTSEC-2026-0374", reason = "Maintainer explicitly accepted this exact exception on 2026-11-18. basic-toml 0.1.10 is unmaintained with no patched release; reached through ra-secrets -> age 0.12.1 -> i18n-embed-fl / i18n-embed -> i18n-config; Codex's deny.toml ignores the same advisory for age; remove when age's localization dependencies drop basic-toml" },
     { id = "RUSTSEC-2026-0370", reason = "Maintainer explicitly accepted this exact exception on 2026-11-18. zvariant 4.2.0 is unmaintained with no patched release; reached only on Linux through ra-keyring-store -> keyring 3.6.3 / secret-service 4.0.0 -> zbus 4.4.0; Codex's deny.toml ignores the same advisory for keyring; remove when the keyring backend moves off zbus 4" },

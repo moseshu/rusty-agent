@@ -578,6 +578,8 @@ fn resolve_callback_port(callback_port: Option<u16>) -> Result<Option<u16>> {
     Ok(None)
 }
 
+// Only a Unix-socket listener can fail; Windows has no such variant, so every arm there succeeds.
+#[cfg_attr(not(unix), allow(clippy::unnecessary_wraps))]
 fn local_redirect_uri(server: &Server) -> Result<String> {
     match server.server_addr() {
         tiny_http::ListenAddr::IP(SocketAddr::V4(addr)) => {
