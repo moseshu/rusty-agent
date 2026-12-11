@@ -3,7 +3,7 @@
     missing_docs,
     reason = "Retain source skill metadata, loading and snapshot contracts."
 )]
-use crate::plugins::PluginId;
+use crate::PluginId;
 use ra_config::HookEventsToml;
 use ra_paths::AbsolutePathBuf;
 use std::collections::HashSet;

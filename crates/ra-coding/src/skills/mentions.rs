@@ -45,7 +45,7 @@ const MCP_PATH_PREFIX: &str = "mcp://";
 const PLUGIN_PATH_PREFIX: &str = "plugin://";
 const SKILL_PATH_PREFIX: &str = "skill://";
 const SKILL_FILENAME: &str = "SKILL.md";
-const TOOL_MENTION_SIGIL: char = '$';
+use ra_plugin::mention_syntax::TOOL_MENTION_SIGIL;
 
 #[must_use]
 pub fn tool_kind_for_path(path: &str) -> ToolMentionKind {

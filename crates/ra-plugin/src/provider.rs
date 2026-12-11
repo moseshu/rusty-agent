@@ -6,7 +6,7 @@
     reason = "Preserve the upstream error fields and public result type."
 )]
 
-use super::model::PluginManifest;
+use crate::manifest::PluginManifest;
 use ra_paths::PathUri;
 use thiserror::Error;
 

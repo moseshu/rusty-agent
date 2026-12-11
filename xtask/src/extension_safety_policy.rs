@@ -27,6 +27,24 @@ use syn::{Item, Visibility};
 /// triplet. The set is POSIX's, not an open classification, and code that turns a mode into bits
 /// must be able to cover all of it.
 const EXHAUSTIVE_ALLOWED: &[(&str, &str)] = &[
+    // Codex core-plugin-common's identifier error stays exhaustive at the old re-export.
+    ("crates/ra-plugin/src/identity.rs", "PluginIdError"),
+    // Codex plugin/src/manifest.rs and provider.rs: manifest declarations, resource locators and
+    // the containment error were public and exhaustive at their `ra_coding::plugins` paths, which
+    // still re-export them. Codex utils/plugins classifies a root document into exactly three
+    // schema states; consumers match all three to pick the manifest format.
+    (
+        "crates/ra-plugin/src/manifest.rs",
+        "PluginManifestMcpServers",
+    ),
+    ("crates/ra-plugin/src/manifest.rs", "PluginManifestHooks"),
+    ("crates/ra-plugin/src/provider.rs", "PluginResourceLocator"),
+    ("crates/ra-plugin/src/provider.rs", "ResolvedPluginLocation"),
+    ("crates/ra-plugin/src/provider.rs", "ResolvedPluginError"),
+    (
+        "crates/ra-plugin/src/plugin_namespace.rs",
+        "AgentPluginSchemaStatus",
+    ),
     // Codex sandboxing/src/seatbelt.rs keeps allow-all and allowlist Unix-socket modes disjoint;
     // policy lowering matches both, and a third mode must be handled there, not defaulted.
     (
@@ -225,6 +243,31 @@ const EXHAUSTIVE_ALLOWED: &[(&str, &str)] = &[
 /// so the rationale travels with the source. This is not a general exemption for product records,
 /// nor approval of every omitted service. These exemptions retain source compatibility costs.
 const PUBLIC_FIELDS_ALLOWED: &[(&str, &str)] = &[
+    // Codex plugin identity and contribution records retain literal construction through existing
+    // product re-exports. App declarations are data only and do not access the account backend.
+    ("crates/ra-plugin/src/identity.rs", "PluginId"),
+    ("crates/ra-plugin/src/contributions.rs", "AppConnectorId"),
+    ("crates/ra-plugin/src/contributions.rs", "AppDeclaration"),
+    (
+        "crates/ra-plugin/src/contributions.rs",
+        "PluginCapabilitySummary",
+    ),
+    ("crates/ra-plugin/src/contributions.rs", "PluginHookSource"),
+    (
+        "crates/ra-plugin/src/executor_hook_source.rs",
+        "ExecutorPluginHookSource",
+    ),
+    ("crates/ra-plugin/src/skill_roots.rs", "PluginIdentity"),
+    ("crates/ra-plugin/src/skill_roots.rs", "PluginSkillRoot"),
+    ("crates/ra-plugin/src/load_outcome.rs", "LoadedPlugin"),
+    // Codex plugin/src/manifest.rs: parsed manifests are generic over their resource locator and
+    // are rebuilt field by field when owners map resources, as they were at the product path.
+    ("crates/ra-plugin/src/manifest.rs", "PluginManifest"),
+    ("crates/ra-plugin/src/manifest.rs", "PluginManifestPaths"),
+    (
+        "crates/ra-plugin/src/manifest.rs",
+        "PluginManifestInterface",
+    ),
     // Private native records become nameable only through the feature-gated source-test facade.
     // The launch request retains the filesystem-facing fields of Codex's sandbox ExecRequest;
     // SandboxCwd and CancellableReader keep the source records used by the original tests.

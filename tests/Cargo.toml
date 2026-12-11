@@ -28,6 +28,7 @@ members = [
     "it-config",
     "it-filesystem",
     "it-file-watcher",
+    "it-plugin",
     "it-executor-protocol",
     "it-http",
     "it-aws-auth",

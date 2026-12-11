@@ -5289,6 +5289,7 @@ dependencies = [
  "ra-network-proxy",
  "ra-patch",
  "ra-paths",
+ "ra-plugin",
  "ra-prompt",
  "ra-protocol",
  "ra-runtime",
@@ -5727,6 +5728,21 @@ dependencies = [
  "thiserror 2.0.21",
  "url",
  "urlencoding",
+]
+
+[[package]]
+name = "ra-plugin"
+version = "0.3.0"
+dependencies = [
+ "ra-config",
+ "ra-core",
+ "ra-executor-protocol",
+ "ra-filesystem",
+ "ra-paths",
+ "semver",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

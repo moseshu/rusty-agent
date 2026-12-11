@@ -73,6 +73,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("ra-execpolicy", Layer::Service),
     ("ra-paths", Layer::Service),
     ("ra-config", Layer::Service),
+    ("ra-plugin", Layer::Service),
     ("ra-network-proxy", Layer::Service),
     ("ra-filesystem", Layer::Service),
     ("ra-file-watcher", Layer::Service),
@@ -178,6 +179,20 @@ const ALLOWED_INTERNAL_DEPS: &[(&str, &[&str])] = &[
     ),
     ("ra-filesystem", &["ra-paths"]),
     ("ra-file-watcher", &[]),
+    // Codex's plugin, core-plugin-common and utils/plugins: package models, identifiers and
+    // namespace discovery over an environment filesystem. Hook event names come from the kernel and
+    // the manifest candidates from the executor protocol, as Codex takes them from its protocol and
+    // exec-server-protocol crates.
+    (
+        "ra-plugin",
+        &[
+            "ra-config",
+            "ra-core",
+            "ra-executor-protocol",
+            "ra-filesystem",
+            "ra-paths",
+        ],
+    ),
     ("ra-http", &["ra-tls"]),
     // Codex's aws-auth: AWS SDK credentials and SigV4 signing, with SDK HTTP routed through the
     // application client so network policy applies to metadata and STS traffic.
@@ -278,6 +293,7 @@ const ALLOWED_INTERNAL_DEPS: &[(&str, &[&str])] = &[
         "ra-coding",
         &[
             "ra-network-proxy",
+            "ra-plugin",
             "ra-config",
             "ra-http",
             "ra-aws-auth",

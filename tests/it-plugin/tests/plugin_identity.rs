@@ -1,5 +1,5 @@
 // Adapted from openai/codex (Apache-2.0) @ 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052, modified.
-use ra_coding::plugins::PluginId;
+use ra_plugin::PluginId;
 
 #[test]
 fn accepts_dotted_plugin_names() {

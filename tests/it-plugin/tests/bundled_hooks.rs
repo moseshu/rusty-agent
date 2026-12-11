@@ -1,8 +1,9 @@
 // Adapted from openai/codex (Apache-2.0) @ 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052, modified.
 //! Cleanup exceptions preserve exact package, event, target and connector identities.
 
-use ra_coding::{config::HookHandlerConfig, plugins::is_allowlisted_bundled_cleanup_hook};
+use ra_config::HookHandlerConfig;
 use ra_core::hook::HookEventName;
+use ra_plugin::is_allowlisted_bundled_cleanup_hook;
 use serde_json::{Value, json};
 
 fn handler(value: Value) -> HookHandlerConfig {

@@ -79,9 +79,10 @@ pub(super) async fn discover_skills(
         .walk(
             root,
             WalkOptions {
-                max_depth: match options.mode {
-                    SkillDiscoveryMode::Recursive => MAX_SCAN_DEPTH,
-                    SkillDiscoveryMode::DirectChildren => 2,
+                max_depth: if options.mode == SkillDiscoveryMode::Recursive {
+                    MAX_SCAN_DEPTH
+                } else {
+                    2
                 },
                 max_directories: MAX_SKILLS_DIRS_PER_ROOT,
                 max_entries: MAX_SKILLS_ENTRIES_PER_ROOT,

@@ -1,12 +1,83 @@
 // Adapted from openai/codex (Apache-2.0) @ 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052, modified.
-use ra_coding::plugins::discovery::{
+use ra_exec::filesystem::LOCAL_FS;
+use ra_filesystem::FileSystemEnvironmentAccessor;
+use ra_paths::{AbsolutePathBuf, PathUri};
+use ra_plugin::plugin_namespace::{
     AGENT_PLUGIN_MANIFEST_RELATIVE_PATH, AGENT_PLUGIN_SCHEMA_URI, AgentPluginSchemaStatus,
-    agent_plugin_schema_status, find_plugin_manifest_path,
+    agent_plugin_schema_status, find_plugin_manifest_path, plugin_namespace_for_root_uri,
 };
-use std::fs;
+use std::{fs, path::Path};
 use tempfile::tempdir;
 const ALTERNATE_PLUGIN_CLA_MANIFEST_RELATIVE_PATH: &str = ".claude-plugin/plugin.json";
 const ALTERNATE_PLUGIN_CUR_MANIFEST_RELATIVE_PATH: &str = ".cursor-plugin/plugin.json";
+
+async fn namespace_for_root(plugin_root: &Path) -> Option<String> {
+    let root = AbsolutePathBuf::from_absolute_path(plugin_root).expect("absolute plugin root");
+    plugin_namespace_for_root_uri(
+        &FileSystemEnvironmentAccessor::unrestricted(&LOCAL_FS),
+        &PathUri::from_abs_path(&root),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn uses_manifest_name() {
+    let tmp = tempdir().expect("tempdir");
+    let plugin_root = tmp.path().join("plugins/sample");
+    let skill_path = plugin_root.join("skills/search/SKILL.md");
+
+    fs::create_dir_all(skill_path.parent().expect("parent")).expect("mkdir");
+    fs::create_dir_all(plugin_root.join(".codex-plugin")).expect("mkdir manifest");
+    fs::write(
+        plugin_root.join(".codex-plugin/plugin.json"),
+        r#"{"name":"sample"}"#,
+    )
+    .expect("write manifest");
+    fs::write(&skill_path, "---\ndescription: search\n---\n").expect("write skill");
+
+    assert_eq!(
+        namespace_for_root(&plugin_root).await,
+        Some("sample".to_string())
+    );
+}
+
+#[tokio::test]
+async fn uses_name_from_alternate_discoverable_manifest_path() {
+    let tmp = tempdir().expect("tempdir");
+    let plugin_root = tmp.path().join("plugins/sample");
+    let skill_path = plugin_root.join("skills/search/SKILL.md");
+    let manifest_path = plugin_root.join(ALTERNATE_PLUGIN_CLA_MANIFEST_RELATIVE_PATH);
+
+    fs::create_dir_all(skill_path.parent().expect("parent")).expect("mkdir");
+    fs::create_dir_all(manifest_path.parent().expect("manifest parent")).expect("mkdir manifest");
+    fs::write(&manifest_path, r#"{"name":"sample"}"#).expect("write manifest");
+    fs::write(&skill_path, "---\ndescription: search\n---\n").expect("write skill");
+
+    assert_eq!(
+        namespace_for_root(&plugin_root).await,
+        Some("sample".to_string())
+    );
+    assert_eq!(find_plugin_manifest_path(&plugin_root), Some(manifest_path));
+}
+
+#[tokio::test]
+async fn uses_name_from_cur_plugin_manifest_path() {
+    let tmp = tempdir().expect("tempdir");
+    let plugin_root = tmp.path().join("plugins/sample");
+    let skill_path = plugin_root.join("skills/search/SKILL.md");
+    let manifest_path = plugin_root.join(ALTERNATE_PLUGIN_CUR_MANIFEST_RELATIVE_PATH);
+
+    fs::create_dir_all(skill_path.parent().expect("parent")).expect("mkdir");
+    fs::create_dir_all(manifest_path.parent().expect("manifest parent")).expect("mkdir manifest");
+    fs::write(&manifest_path, r#"{"name":"sample"}"#).expect("write manifest");
+    fs::write(&skill_path, "---\ndescription: search\n---\n").expect("write skill");
+
+    assert_eq!(
+        namespace_for_root(&plugin_root).await,
+        Some("sample".to_string())
+    );
+    assert_eq!(find_plugin_manifest_path(&plugin_root), Some(manifest_path));
+}
 
 #[test]
 fn recognizes_schema_declared_root_plugin_manifest() {

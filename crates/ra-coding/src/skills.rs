@@ -9,7 +9,8 @@ pub use metadata::SkillProduct;
 mod windows;
 pub use config::{SkillConfig, SkillConfigRule, SkillConfigRuleSelector, SkillConfigRules};
 pub(crate) use discovery::HostSkillProvider;
-pub use discovery::{PluginSkillRoot, SkillDiscoveryConfig, SkillDiscoveryMode};
+pub use discovery::{PluginSkillRoot, SkillDiscoveryConfig};
+pub use ra_plugin::SkillDiscoveryMode;
 
 use std::{num::NonZeroUsize, sync::Arc};
 

@@ -10,13 +10,10 @@
 //! reads. MCP policy overlays and inline cleanup admission return declarations for the product's
 //! registration and dispatch consumers. URI descriptors preserve the source environment identity.
 
-mod bundled_hooks;
 mod config_requirements;
-mod executor_hook_source;
 mod executor_hooks;
 mod executor_mcp;
 mod executor_provider;
-pub use executor_hook_source::ExecutorPluginHookSource;
 pub use executor_hooks::executor_plugin_hook_sources;
 pub use executor_mcp::{PluginMcpProvider, PluginMcpProviderError};
 pub use executor_provider::{
@@ -37,14 +34,8 @@ pub mod model;
 mod npm_source;
 mod plugin_bundle_archive;
 mod process;
-mod provider;
 pub mod store;
 
-pub use bundled_hooks::is_allowlisted_bundled_cleanup_hook;
-pub use identity::{PluginId, PluginIdError};
-pub use provider::{
-    PluginResourceLocator, ResolvedPlugin, ResolvedPluginError, ResolvedPluginLocation,
-};
 /// The existing native absolute-path representation used by host package resources.
 pub use ra_execpolicy::AbsolutePathBuf;
 
@@ -98,20 +89,14 @@ pub fn is_openai_curated_marketplace_name(name: &str) -> bool {
     name == OPENAI_CURATED_MARKETPLACE_NAME || name == OPENAI_API_CURATED_MARKETPLACE_NAME
 }
 
-mod skill_roots;
-pub use crate::skills::SkillDiscoveryMode;
-pub use discovery::{
-    DISCOVERABLE_PLUGIN_MANIFEST_PATHS, migrated_command_skills_root, plugin_namespace_for_root_uri,
+pub use ra_plugin::{
+    AppConnectorId, AppDeclaration, DISCOVERABLE_PLUGIN_MANIFEST_PATHS, ExecutorPluginHookSource,
+    LoadedPlugin, PluginCapabilitySummary, PluginHookSource, PluginId, PluginIdError,
+    PluginIdentity, PluginLoadOutcome, PluginResourceLocator, PluginSkillRoot, ResolvedPlugin,
+    ResolvedPluginError, ResolvedPluginLocation, SkillDiscoveryMode,
+    app_connector_ids_from_declarations, is_allowlisted_bundled_cleanup_hook,
+    migrated_command_skills_root, plugin_namespace_for_root_uri, prompt_safe_plugin_description,
 };
-pub use skill_roots::{PluginIdentity, PluginSkillRoot};
-
-mod contributions;
-mod load_outcome;
-pub use contributions::{
-    AppConnectorId, AppDeclaration, PluginCapabilitySummary, PluginHookSource,
-    app_connector_ids_from_declarations,
-};
-pub use load_outcome::{LoadedPlugin, PluginLoadOutcome, prompt_safe_plugin_description};
 
 mod app_config;
 pub mod loader;

@@ -1,0 +1,22 @@
+[package]
+name = "ra-plugin"
+description = "Shared plugin identifiers, package models and contribution records."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ra-config.workspace = true
+ra-core.workspace = true
+ra-executor-protocol.workspace = true
+ra-filesystem.workspace = true
+ra-paths.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

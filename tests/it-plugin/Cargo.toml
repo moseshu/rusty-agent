@@ -1,0 +1,17 @@
+[package]
+name = "it-plugin"
+description = "Integration tests for shared plugin types."
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dev-dependencies]
+ra-config = { path = "../../crates/ra-config" }
+ra-core = { path = "../../crates/ra-core" }
+ra-exec = { path = "../../crates/ra-exec" }
+ra-filesystem = { path = "../../crates/ra-filesystem" }
+ra-plugin = { path = "../../crates/ra-plugin" }
+ra-paths = { path = "../../crates/ra-paths" }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }

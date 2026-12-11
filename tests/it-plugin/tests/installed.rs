@@ -1,9 +1,9 @@
 // Adapted from openai/codex (Apache-2.0) @ 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052, modified.
 //! Version selection exercises the read-only common helper without constructing a Store.
 
-use ra_coding::plugins::{
-    AbsolutePathBuf,
-    installed::{active_plugin_version, compare_plugin_versions, validate_plugin_version_segment},
+use ra_paths::AbsolutePathBuf;
+use ra_plugin::installed::{
+    active_plugin_version, compare_plugin_versions, validate_plugin_version_segment,
 };
 use std::{cmp::Ordering, fs};
 

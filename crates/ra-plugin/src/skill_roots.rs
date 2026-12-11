@@ -3,7 +3,6 @@
     missing_docs,
     reason = "Retain source skill metadata, loading and snapshot contracts."
 )]
-use crate::skills::SkillDiscoveryMode;
 use ra_paths::AbsolutePathBuf;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PluginIdentity {
@@ -17,4 +16,15 @@ pub struct PluginSkillRoot {
     pub plugin_namespace: String,
     pub plugin_root: AbsolutePathBuf,
     pub discovery_mode: SkillDiscoveryMode,
+}
+
+/// Whether a plugin root discovers every nested skill or only immediate child skills.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SkillDiscoveryMode {
+    /// Recursively discover skills using the upstream depth and traversal limits.
+    #[default]
+    Recursive,
+    /// Discover only `root/<skill>/SKILL.md`, as in Codex Agent Plugins.
+    DirectChildren,
 }

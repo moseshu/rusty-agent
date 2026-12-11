@@ -6,17 +6,17 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 
-use crate::plugins::PluginIdentity;
-use crate::plugins::PluginSkillRoot;
-use crate::plugins::SkillDiscoveryMode;
+use crate::PluginIdentity;
+use crate::PluginSkillRoot;
+use crate::SkillDiscoveryMode;
 use ra_paths::AbsolutePathBuf;
 use ra_paths::PathUri;
 
-use crate::plugins::AppConnectorId;
-use crate::plugins::AppDeclaration;
-use crate::plugins::PluginCapabilitySummary;
-use crate::plugins::PluginHookSource;
-use crate::plugins::app_connector_ids_from_declarations;
+use crate::AppConnectorId;
+use crate::AppDeclaration;
+use crate::PluginCapabilitySummary;
+use crate::PluginHookSource;
+use crate::app_connector_ids_from_declarations;
 
 const MAX_CAPABILITY_SUMMARY_DESCRIPTION_LEN: usize = 1024;
 

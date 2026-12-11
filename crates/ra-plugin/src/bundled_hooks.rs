@@ -2,7 +2,7 @@
 //! Temporary cleanup-hook allowlist shared by local and executor plugin discovery.
 //! This narrowly authorizes known MCP cleanup calls; it does not verify plugin signatures.
 
-use crate::config::HookHandlerConfig;
+use ra_config::HookHandlerConfig;
 use ra_core::hook::HookEventName;
 
 struct BundledHook {

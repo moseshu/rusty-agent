@@ -12,8 +12,7 @@ use crate::skills::plugin_config_name_from_path;
 use crate::skills::tool_kind_for_path;
 use ra_protocol::server::protocol::UserInput;
 
-const PLUGIN_TEXT_MENTION_SIGIL: char = '@';
-const TOOL_MENTION_SIGIL: char = '$';
+use ra_plugin::mention_syntax::{PLUGIN_TEXT_MENTION_SIGIL, TOOL_MENTION_SIGIL};
 
 use super::PluginCapabilitySummary;
 

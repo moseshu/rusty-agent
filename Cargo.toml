@@ -45,6 +45,7 @@ ra-executor = { path = "crates/ra-executor", version = "0.3.0" }
 ra-executor-protocol = { path = "crates/ra-executor-protocol", version = "0.3.0" }
 ra-filesystem = { path = "crates/ra-filesystem", version = "0.3.0" }
 ra-file-watcher = { path = "crates/ra-file-watcher", version = "0.3.0" }
+ra-plugin = { path = "crates/ra-plugin", version = "0.3.0" }
 ra-config = { path = "crates/ra-config", version = "0.3.0" }
 rusty-agent = { path = "crates/rusty-agent", version = "0.3.0" }
 # --- 内部 crate ---

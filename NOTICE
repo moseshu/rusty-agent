@@ -159,23 +159,26 @@ local upstream checkouts used for the port; each file lists its original source.
 | `tests/it-coding/tests/plugin_store_failures.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugins/src/store.rs (staging/activation/rollback/cleanup error branches, using deterministic filesystem operation injection) |
 | `tests/it-coding/tests/plugin_command_migration.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugins/src/command_migration_tests.rs; manager_tests.rs (local command materialization and migration-error fixtures, without runtime inventory loading) |
 | `tests/it-coding/tests/plugin_manifest_cache.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugins/src/manifest/manifest_cache_tests.rs (Host revision/ownership/diagnostic/concurrency fixtures); manifest_cache.rs (LRU and concurrent-miss regressions) |
-| `crates/ra-coding/src/plugins/identity.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugin-common/src/plugin_id.rs |
-| `crates/ra-coding/src/plugins/installed.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugin-common/src/installed.rs (version helpers; account install identity metadata excluded) |
+| `crates/ra-plugin/src/identity.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugin-common/src/plugin_id.rs |
+| `crates/ra-plugin/src/installed.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugin-common/src/installed.rs (version helpers; account install identity metadata excluded) |
 | `crates/ra-coding/src/permissions/path.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/utils/absolute-path/src/lib.rs (shared native normalization, home expansion and guard via ra-paths); utils/path-uri/src/lib.rs (native POSIX permission adapters) |
-| `crates/ra-coding/src/plugins/model.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/plugin/src/manifest.rs |
-| `crates/ra-coding/src/plugins/provider.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/plugin/src/provider.rs (authority-bound resource descriptors) |
-| `crates/ra-coding/src/plugins/bundled_hooks.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/plugin/src/bundled_hooks.rs (temporary unsigned cleanup allowlist) |
+| `crates/ra-plugin/src/manifest.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/plugin/src/manifest.rs |
+| `crates/ra-plugin/src/provider.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/plugin/src/provider.rs (authority-bound resource descriptors) |
+| `crates/ra-plugin/src/bundled_hooks.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/plugin/src/bundled_hooks.rs (temporary unsigned cleanup allowlist) |
 | `crates/ra-config/src/hook_config.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/config/src/hook_config.rs (shared declarations, per-handler state and managed requirements; committed plugin path remains a compatibility re-export) |
-| `crates/ra-coding/src/plugins/discovery.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/utils/plugins/src/plugin_namespace.rs (schema classification and Host finder); src/lib.rs::migrated_command_skills_root |
+| `crates/ra-plugin/src/plugin_namespace.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/utils/plugins/src/plugin_namespace.rs (namespace lookup, schema classification and Host finder) |
+| `crates/ra-plugin/src/lib.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/utils/plugins/src/lib.rs::migrated_command_skills_root; plugin/src/lib.rs (crate surface) |
+| `crates/ra-plugin/src/mention_syntax.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/utils/plugins/src/mention_syntax.rs |
 | `crates/ra-coding/src/plugins/manifest.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugins/src/manifest.rs (shared Host/URI parsing); manifest/manifest_cache.rs (disabled-cache standalone load); utils/absolute-path/src/lib.rs (checked absolute-path entry) |
 | `crates/ra-coding/src/plugins/manifest/agent.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugins/src/agent_plugin_manifest.rs |
-| `tests/it-coding/tests/plugin_identity.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugin-common/src/plugin_id_tests.rs; plugin_id.rs (key/error regressions) |
-| `tests/it-coding/tests/plugin_installed.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugins/src/store_tests.rs (active version selection); core-plugin-common/src/installed.rs (read-only helper regressions) |
-| `tests/it-coding/tests/plugin_discovery.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/utils/plugins/src/plugin_namespace.rs (Host finder tests and schema classification) |
+| `tests/it-plugin/tests/plugin_identity.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugin-common/src/plugin_id_tests.rs; plugin_id.rs (key/error regressions) |
+| `tests/it-plugin/tests/installed.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugins/src/store_tests.rs (active version selection); core-plugin-common/src/installed.rs (read-only helper regressions) |
+| `tests/it-plugin/tests/plugin_namespace.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/utils/plugins/src/plugin_namespace.rs (namespace lookup, Host finder tests and schema classification) |
 | `tests/it-coding/tests/plugin_manifest.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugins/src/manifest.rs (Host interface/version/keywords/alternate-path tests) |
-| `tests/it-coding/tests/plugin_resources.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/plugin/src/provider_tests.rs; provider.rs (foreign-authority containment regressions) |
+| `tests/it-plugin/tests/provider.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/plugin/src/provider_tests.rs |
+| `tests/it-coding/tests/plugin_resources.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/plugin/src/provider.rs (foreign-authority containment regressions) |
 | `tests/it-coding/tests/plugin_uri_manifest.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugins/src/manifest.rs (URI path-convention/foreign-resource tests); agent_plugin_manifest.rs (foreign portable-extension regression) |
-| `tests/it-coding/tests/plugin_cleanup_allowlist.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/plugin/src/bundled_hooks.rs; core-plugins/src/executor_hooks_tests.rs (adapted admission cases without discovery/routing) |
+| `tests/it-plugin/tests/bundled_hooks.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/plugin/src/bundled_hooks.rs; core-plugins/src/executor_hooks_tests.rs (adapted admission cases without discovery/routing) |
 | `tests/it-coding/tests/plugin_agent_manifest.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugins/src/agent_plugin_manifest_tests.rs |
 | `tests/it-coding/tests/plugin_hook_declarations.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/config/src/hooks_tests.rs (HooksFile JSON, MCP input, additional-context serialization, and Windows override TOML fixtures adapted to plugin JSON) |
 | `tests/it-coding/tests/plugin_manifest_boundaries.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugins/src/{manifest,agent_plugin_manifest}.rs; codex-rs/utils/path-uri/src/lib.rs (Host boundary regressions) |
@@ -450,7 +453,7 @@ crates/ra-exec/src/filesystem retain sandboxing/src/seatbelt_{base_policy,prefer
 retain their original MIT licenses in third_party/{tokio-tungstenite,tungstenite-rs}.LICENSE.
 An optional final license column overrides the default Apache-2.0 source license.
 
-| `crates/ra-coding/src/plugins/executor_hook_source.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/plugin/src/lib.rs::ExecutorPluginHookSource |
+| `crates/ra-plugin/src/executor_hook_source.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/plugin/src/lib.rs::ExecutorPluginHookSource |
 | `crates/ra-coding/src/plugins/executor_hooks.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugins/src/executor_hooks.rs |
 | `crates/ra-coding/src/plugins/executor_mcp.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/mcp/src/plugin/provider.rs |
 | `crates/ra-coding/src/plugins/executor_provider.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugins/src/executor_provider.rs (concrete resolver; metadata listing trait omitted) |
@@ -724,9 +727,10 @@ An optional final license column overrides the default Apache-2.0 source license
 | `crates/ra-coding/src/skills/mentions.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/mentions.rs |
 | `crates/ra-coding/src/skills/selection.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/selection.rs |
 | `crates/ra-coding/src/skills/name_counts.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/name_counts.rs |
-| `crates/ra-coding/src/plugins/skill_roots.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/utils/plugins/src/lib.rs |
-| `crates/ra-coding/src/plugins/contributions.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/plugin/src/lib.rs |
-| `crates/ra-coding/src/plugins/load_outcome.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/plugin/src/load_outcome.rs |
+| `crates/ra-plugin/src/skill_roots.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/utils/plugins/src/lib.rs |
+| `crates/ra-plugin/src/contributions.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/plugin/src/lib.rs |
+| `crates/ra-plugin/src/load_outcome.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/plugin/src/load_outcome.rs |
+| `tests/it-plugin/tests/load_outcome.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/plugin/src/load_outcome.rs (shared skill-root regression) |
 | `crates/ra-coding/src/skills/host_loader/host.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/loader/host.rs |
 | `crates/ra-coding/src/skills/host_loader/discovery.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/loader/discovery.rs |
 | `crates/ra-coding/src/skills/host_loader/metadata.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/loader/metadata.rs |

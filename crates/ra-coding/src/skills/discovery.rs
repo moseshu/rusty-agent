@@ -10,6 +10,7 @@ use std::{
 use crate::plugins::{AbsolutePathBuf, discovery::DISCOVERABLE_PLUGIN_MANIFEST_PATHS};
 use ra_core::error::{Error, Result};
 use ra_paths::PathUri;
+use ra_plugin::SkillDiscoveryMode;
 use ra_tools::skills_ns::{
     SkillProvider,
     catalog::{
@@ -29,17 +30,6 @@ use super::{
 const MAX_SCAN_DEPTH: usize = 6;
 const MAX_SKILLS_DIRS_PER_ROOT: usize = 2_000;
 const MAX_SKILLS_ENTRIES_PER_ROOT: usize = 20_000;
-
-/// Whether a plugin root discovers every nested skill or only immediate child skills.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum SkillDiscoveryMode {
-    /// Recursively discover skills using the upstream depth and traversal limits.
-    #[default]
-    Recursive,
-    /// Discover only `root/<skill>/SKILL.md`, as in Codex Agent Plugins.
-    DirectChildren,
-}
 
 /// A plugin skill root explicitly selected by the host, without installing or executing a plugin.
 #[derive(Clone, Debug)]
