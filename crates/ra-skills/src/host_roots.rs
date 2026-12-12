@@ -7,8 +7,7 @@ use std::collections::HashSet;
 use std::io;
 use std::sync::Arc;
 
-use crate::plugins::PluginSkillRoot;
-use crate::skills::system_cache_root_dir;
+use crate::system_cache_root_dir;
 use dirs::home_dir;
 use futures::StreamExt;
 use ra_config::ConfigLayerSource;
@@ -16,15 +15,16 @@ use ra_config::ConfigLayerStack;
 use ra_config::default_project_root_markers;
 use ra_config::merge_toml_values;
 use ra_config::project_root_markers_from_config;
-use ra_executor::LOCAL_FS;
+use ra_exec::filesystem::LOCAL_FS;
 use ra_filesystem::ExecutorFileSystem;
 use ra_filesystem::GetMetadataOptions;
 use ra_paths::AbsolutePathBuf;
 use ra_paths::PathUri;
+use ra_plugin::PluginSkillRoot;
 use ra_tools::skills_ns::catalog::SkillScope;
 use toml::Value as TomlValue;
 
-use crate::skills::host_loader::HostSkillRoot;
+use crate::host_loader::HostSkillRoot;
 
 const AGENTS_DIR_NAME: &str = ".agents";
 const SKILLS_DIR_NAME: &str = "skills";

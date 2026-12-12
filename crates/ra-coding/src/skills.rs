@@ -3,14 +3,13 @@
 mod access;
 mod config;
 mod discovery;
-mod metadata;
-mod parser;
-pub use metadata::SkillProduct;
 mod windows;
 pub use config::{SkillConfig, SkillConfigRule, SkillConfigRuleSelector, SkillConfigRules};
-pub(crate) use discovery::HostSkillProvider;
-pub use discovery::{PluginSkillRoot, SkillDiscoveryConfig};
-pub use ra_plugin::SkillDiscoveryMode;
+pub use discovery::SkillDiscoveryConfig;
+/// The Host selector keeps its historical name here; `ra-skills` names it apart from the plugin
+/// skill root record in `ra-plugin`.
+pub use ra_skills::SelectedPluginSkillRoot as PluginSkillRoot;
+pub use ra_skills::{SkillDiscoveryMode, SkillProduct};
 
 use std::{num::NonZeroUsize, sync::Arc};
 
@@ -232,42 +231,48 @@ pub(crate) enum SkillToolSurface {
     Host,
 }
 
-mod host_loader;
-mod host_outcome;
-mod host_roots;
-mod host_service;
-mod host_snapshot;
-mod interface;
-mod loading;
-mod mentions;
-mod metadata_parser;
-mod model;
-mod name_counts;
-mod selection;
+mod service;
 mod system;
 mod watcher;
-pub use host_outcome::SkillLoadOutcome;
-pub use host_service::{HostSkillsLoadInput, HostSkillsRequest, HostSkillsService};
-pub use host_snapshot::HostSkillsSnapshot;
-pub use interface::{SkillInterfaceAssetPolicy, SkillInterfaceFile, resolve_skill_interface};
-pub use loading::{
-    ImplicitSkillLookup, LoadedSkillRoot, LoadedSkills, SkillError, SkillLoadFuture,
-    SkillRootLoadRequest, SkillRootLoader, SkillRootSnapshotCache, SkillRootSnapshots,
+pub use ra_skills::{
+    EnvironmentSkillMetadata, ExplicitSkillLookup, HostSkillsLoadInput, HostSkillsRequest,
+    HostSkillsSnapshot, ImplicitSkillLookup, LoadedSkillRoot, LoadedSkills, ParsedSkillFrontmatter,
+    ParsedSkillMetadata, SkillDependencies, SkillError, SkillInterface, SkillInterfaceAssetPolicy,
+    SkillInterfaceFile, SkillLoadFuture, SkillLoadOutcome, SkillMetadata, SkillParseError,
+    SkillPolicy, SkillRootLoadRequest, SkillRootLoader, SkillRootSnapshotCache, SkillRootSnapshots,
+    SkillSelectionInput, SkillToolDependency, SystemSkillsError, SystemSkillsInstaller,
+    ToolMentionKind, ToolMentions, app_id_from_path, build_skill_name_counts,
+    extract_tool_mentions, extract_tool_mentions_with_sigil, normalize_skill_path,
+    parse_skill_frontmatter_metadata, parse_skill_metadata, plugin_config_name_from_path,
+    resolve_skill_interface, system_cache_root_dir, tool_kind_for_path,
 };
-pub use mentions::{
-    ToolMentionKind, ToolMentions, app_id_from_path, extract_tool_mentions,
-    extract_tool_mentions_with_sigil, normalize_skill_path, plugin_config_name_from_path,
-    tool_kind_for_path,
-};
-pub use metadata_parser::{ParsedSkillMetadata, parse_skill_metadata};
-pub use model::{
-    EnvironmentSkillMetadata, SkillDependencies, SkillInterface, SkillMetadata, SkillPolicy,
-    SkillToolDependency,
-};
-pub use name_counts::build_skill_name_counts;
-pub use parser::{ParsedSkillFrontmatter, SkillParseError, parse_skill_frontmatter_metadata};
-pub use selection::{ExplicitSkillLookup, collect_explicit_skill_mentions};
-pub use system::{SystemSkillsError, install_system_skills, system_cache_root_dir};
+pub use system::install_system_skills;
+
+pub use service::HostSkillsService;
 pub(crate) use watcher::{
     SkillsWatcher, WATCHER_THROTTLE_INTERVAL as SKILLS_WATCHER_THROTTLE_INTERVAL,
 };
+
+/// Collect explicitly mentioned skills from structured and text mentions.
+///
+/// Projects protocol inputs onto [`SkillSelectionInput`] and applies
+/// [`ra_skills::collect_explicit_skill_mentions`]; inputs other than text and skill selections
+/// take no part, as in Codex.
+#[allow(clippy::implicit_hasher, reason = "Retain the source signature.")]
+#[must_use]
+pub fn collect_explicit_skill_mentions(
+    inputs: &[ra_protocol::server::protocol::UserInput],
+    loaded_skills: &impl ExplicitSkillLookup,
+    connector_slug_counts: &std::collections::HashMap<String, usize>,
+) -> Vec<SkillMetadata> {
+    use ra_protocol::server::protocol::UserInput;
+    let inputs = inputs
+        .iter()
+        .filter_map(|input| match input {
+            UserInput::Text { text, .. } => Some(SkillSelectionInput::Text(text)),
+            UserInput::Skill { name, path, .. } => Some(SkillSelectionInput::Skill { name, path }),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    ra_skills::collect_explicit_skill_mentions(&inputs, loaded_skills, connector_slug_counts)
+}

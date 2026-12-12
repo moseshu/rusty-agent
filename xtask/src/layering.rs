@@ -92,6 +92,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("ra-eval", Layer::Service),
     ("ra-tools", Layer::Reusable),
     ("ra-patch", Layer::Reusable),
+    ("ra-skills", Layer::Reusable),
     ("rusty-agent", Layer::Reusable),
     ("ra-coding", Layer::Product),
     ("ra-cli", Layer::Binary),
@@ -236,6 +237,9 @@ const ALLOWED_INTERNAL_DEPS: &[(&str, &[&str])] = &[
     (
         "ra-protocol",
         &[
+            // Product labels shared with skill and plugin metadata, as Codex's app-server protocol
+            // takes them from its core protocol crate.
+            "ra-plugin",
             "ra-executor-protocol",
             "ra-config",
             "ra-core",
@@ -286,6 +290,22 @@ const ALLOWED_INTERNAL_DEPS: &[(&str, &[&str])] = &[
     // answerable through `Compatibility` for a rollout line and not for a patch plan. The
     // dependency buys the compat vocabulary and nothing else — no runtime, no tool contract.
     ("ra-patch", &["ra-core"]),
+    // Codex's skills crate and the Host loading half of its skills extension. It builds catalogs for
+    // the skills namespace in `ra-tools`, so it sits beside that reusable piece rather than below
+    // it; it reads configuration layers and environment filesystems the way Codex's extension
+    // reads its config and exec-server crates.
+    (
+        "ra-skills",
+        &[
+            "ra-config",
+            "ra-core",
+            "ra-exec",
+            "ra-filesystem",
+            "ra-paths",
+            "ra-plugin",
+            "ra-tools",
+        ],
+    ),
     // `ra-macros` is gone from this list: it was here only for the `apply_patch` input schema, and
     // that tool now lives in `ra-tools`. `ra-patch` stays — the dangerous-action detector reads a
     // `PatchPlan` to produce approval facts, without applying anything.
@@ -294,6 +314,7 @@ const ALLOWED_INTERNAL_DEPS: &[(&str, &[&str])] = &[
         &[
             "ra-network-proxy",
             "ra-plugin",
+            "ra-skills",
             "ra-config",
             "ra-http",
             "ra-aws-auth",

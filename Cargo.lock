@@ -5294,6 +5294,7 @@ dependencies = [
  "ra-protocol",
  "ra-runtime",
  "ra-secrets",
+ "ra-skills",
  "ra-tools",
  "rand 0.9.5",
  "regex",
@@ -5771,6 +5772,7 @@ dependencies = [
  "ra-core",
  "ra-executor-protocol",
  "ra-paths",
+ "ra-plugin",
  "ra-runtime",
  "ra-session",
  "ra-uds",
@@ -5874,6 +5876,29 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "ra-skills"
+version = "0.3.0"
+dependencies = [
+ "dirs",
+ "futures",
+ "ra-config",
+ "ra-core",
+ "ra-exec",
+ "ra-filesystem",
+ "ra-paths",
+ "ra-plugin",
+ "ra-tools",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "toml 0.9.12+spec-1.1.0",
+ "tracing",
 ]
 
 [[package]]

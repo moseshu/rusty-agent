@@ -6,8 +6,8 @@
 use std::io;
 use std::sync::Arc;
 
-use crate::skills::SkillLoadOutcome;
-use crate::skills::SkillMetadata;
+use crate::SkillLoadOutcome;
+use crate::SkillMetadata;
 
 /// Immutable snapshot of host-owned skills and their source filesystems.
 #[derive(Debug, Clone)]

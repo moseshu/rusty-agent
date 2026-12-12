@@ -5,14 +5,14 @@
 )]
 use std::io;
 
-use crate::skills::ParsedSkillMetadata;
-use crate::skills::SkillDependencies;
-use crate::skills::SkillInterface;
-use crate::skills::SkillInterfaceAssetPolicy;
-use crate::skills::SkillParseError;
-use crate::skills::SkillPolicy;
-use crate::skills::parse_skill_metadata;
-use crate::skills::resolve_skill_interface;
+use crate::ParsedSkillMetadata;
+use crate::SkillDependencies;
+use crate::SkillInterface;
+use crate::SkillInterfaceAssetPolicy;
+use crate::SkillParseError;
+use crate::SkillPolicy;
+use crate::parse_skill_metadata;
+use crate::resolve_skill_interface;
 use ra_filesystem::ExecutorFileSystem;
 use ra_filesystem::GetMetadataOptions;
 use ra_filesystem::ReadFileOptions;

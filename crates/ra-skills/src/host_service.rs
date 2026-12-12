@@ -11,37 +11,37 @@ use std::sync::Arc;
 use std::sync::RwLock;
 use std::sync::Weak;
 
-use crate::plugins::PluginIdentity;
-use crate::plugins::PluginSkillRoot;
-use crate::skills::SkillProduct as Product;
+use crate::SkillProduct as Product;
 use ra_config::ConfigLayerStack;
 use ra_config::SkillConfigRules;
 use ra_config::bundled_skills_enabled_from_stack;
 use ra_config::skill_config_rules_from_stack;
-use ra_executor::LOCAL_FS;
+use ra_exec::filesystem::LOCAL_FS;
 use ra_filesystem::ExecutorFileSystem;
 use ra_paths::AbsolutePathBuf;
+use ra_plugin::PluginIdentity;
+use ra_plugin::PluginSkillRoot;
 use ra_tools::skills_ns::catalog::SkillScope;
 use tokio::sync::OnceCell;
 use tokio::sync::Semaphore;
 use tracing::info;
 use tracing::instrument;
 
-use crate::skills::LoadedSkills;
-use crate::skills::SkillLoadFuture;
-use crate::skills::SkillRootLoadRequest;
-use crate::skills::SkillRootLoader;
-use crate::skills::SkillRootSnapshots;
-use crate::skills::install_system_skills;
+use crate::LoadedSkills;
+use crate::SkillLoadFuture;
+use crate::SkillRootLoadRequest;
+use crate::SkillRootLoader;
+use crate::SkillRootSnapshots;
+use crate::SystemSkillsInstaller;
 
-use crate::skills::HostSkillsSnapshot;
-use crate::skills::SkillLoadOutcome;
-use crate::skills::host_loader::HostSkillRoot;
-use crate::skills::host_loader::HostSkillRootSnapshot;
-use crate::skills::host_loader::MAX_CONCURRENT_ROOT_SCANS;
-use crate::skills::host_loader::load_and_merge_host_skill_roots;
-use crate::skills::host_loader::load_and_merge_host_skill_roots_with_request_snapshots;
-use crate::skills::host_roots::resolve_skill_roots;
+use crate::HostSkillsSnapshot;
+use crate::SkillLoadOutcome;
+use crate::host_loader::HostSkillRoot;
+use crate::host_loader::HostSkillRootSnapshot;
+use crate::host_loader::MAX_CONCURRENT_ROOT_SCANS;
+use crate::host_loader::load_and_merge_host_skill_roots;
+use crate::host_loader::load_and_merge_host_skill_roots_with_request_snapshots;
+use crate::host_roots::resolve_skill_roots;
 
 const CONFIG_SKILLS_CACHE_CAPACITY: usize = 32;
 
@@ -90,6 +90,7 @@ impl HostSkillsLoadInput {
 pub struct HostSkillsService {
     codex_home: AbsolutePathBuf,
     restriction_product: Option<Product>,
+    system_skills_installer: Option<SystemSkillsInstaller>,
     extra_roots: RwLock<Vec<AbsolutePathBuf>>,
     cache_by_cwd: RwLock<HashMap<AbsolutePathBuf, HostSkillsSnapshot>>,
     cache_by_config: RwLock<VecDeque<ConfigSkillsCacheEntry>>,
@@ -136,9 +137,28 @@ impl HostSkillsService {
         bundled_skills_enabled: bool,
         restriction_product: Option<Product>,
     ) -> Self {
+        Self::new_with_system_skills(
+            codex_home,
+            bundled_skills_enabled,
+            restriction_product,
+            None,
+        )
+    }
+
+    /// Creates a service that installs the host's system skills whenever bundled skills are
+    /// enabled, as Codex installs its embedded samples. Without an installer, bundled skills are
+    /// read from whatever the system skills cache already holds.
+    #[must_use]
+    pub fn new_with_system_skills(
+        codex_home: AbsolutePathBuf,
+        bundled_skills_enabled: bool,
+        restriction_product: Option<Product>,
+        system_skills_installer: Option<SystemSkillsInstaller>,
+    ) -> Self {
         let service = Self {
             codex_home,
             restriction_product,
+            system_skills_installer,
             extra_roots: RwLock::new(Vec::new()),
             cache_by_cwd: RwLock::new(HashMap::new()),
             cache_by_config: RwLock::new(VecDeque::new()),
@@ -418,6 +438,9 @@ impl HostSkillsService {
     }
 
     fn ensure_system_skills_installed(&self) {
+        let Some(install_system_skills) = self.system_skills_installer else {
+            return;
+        };
         if let Err(err) = install_system_skills(&self.codex_home) {
             tracing::error!("failed to install system skills: {err}");
         }

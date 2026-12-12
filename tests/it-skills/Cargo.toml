@@ -1,0 +1,21 @@
+[package]
+name = "it-skills"
+description = "Integration tests for skill parsing, selection and Host loading."
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+ra-paths = { path = "../../crates/ra-paths" }
+
+[dev-dependencies]
+ra-config = { path = "../../crates/ra-config" }
+ra-exec = { path = "../../crates/ra-exec" }
+ra-plugin = { path = "../../crates/ra-plugin" }
+ra-skills = { path = "../../crates/ra-skills" }
+ra-tools = { path = "../../crates/ra-tools" }
+pretty_assertions = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+serde_json = "1"
+toml = "0.9.5"

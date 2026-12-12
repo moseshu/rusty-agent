@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use ra_paths::AbsolutePathBuf;
 use serde::Deserialize;
 
-use crate::skills::SkillInterface;
+use crate::SkillInterface;
 
 const MAX_NAME_LEN: usize = 64;
 const MAX_DESCRIPTION_LEN: usize = 1024;

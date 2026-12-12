@@ -16,6 +16,7 @@ mod load_outcome;
 pub mod manifest;
 pub mod mention_syntax;
 pub mod plugin_namespace;
+mod product;
 mod provider;
 mod skill_roots;
 
@@ -32,6 +33,7 @@ pub use plugin_namespace::{
     AgentPluginSchemaStatus, SUPPORTED_AGENT_PLUGIN_SCHEMA_URIS, agent_plugin_schema_status,
     find_plugin_manifest_path, plugin_namespace_for_root_uri,
 };
+pub use product::Product;
 pub use provider::{
     PluginResourceLocator, ResolvedPlugin, ResolvedPluginError, ResolvedPluginLocation,
 };

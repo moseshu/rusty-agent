@@ -145,7 +145,8 @@ local upstream checkouts used for the port; each file lists its original source.
 | `tests/it-coding/tests/plugin_background_command.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/utils/process/src/background_command_tests.rs (Windows detached-parent console and std/Tokio output fixture) |
 | `crates/ra-coding/src/plugins/marketplace.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugins/src/marketplace.rs (Host catalogs, policies, source descriptors and fallback metadata) |
 | `crates/ra-coding/src/plugins/marketplace/discovery.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/git-utils/src/info.rs::get_git_repo_root/find_ancestor_git_entry |
-| `crates/ra-protocol/src/server/protocol/plugins.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/app-server-protocol/src/protocol/v2/plugin.rs::PluginInstallPolicy/PluginAuthPolicy; protocol/src/protocol.rs::Product |
+| `crates/ra-protocol/src/server/protocol/plugins.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/app-server-protocol/src/protocol/v2/plugin.rs::PluginInstallPolicy/PluginAuthPolicy |
+| `crates/ra-plugin/src/product.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/protocol/src/protocol.rs::Product |
 | `tests/it-coding/tests/plugin_marketplace.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugins/src/marketplace_tests.rs (all 36 tests) |
 | `tests/it-coding/tests/plugin_marketplace_source.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugins/src/marketplace_add/source.rs (all 13 parser/admission tests) |
 | `tests/it-coding/tests/plugin_marketplace_boundaries.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugins/src/marketplace.rs; marketplace_add/source.rs; git-utils/src/info.rs (consumer boundary regressions) |
@@ -191,15 +192,22 @@ local upstream checkouts used for the port; each file lists its original source.
 | `tests/it-protocol/tests/request_permissions/skills.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core/tests/suite/skills_extension.rs::executor_skill_tool_reads_references_under_current_permissions; codex-rs/app-server/tests/suite/v2/request_permissions.rs (live grant transport and scopes) |
 | `crates/ra-tools/src/skills_ns.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/tools/mod.rs; state.rs |
 | `crates/ra-coding/src/skills/windows.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/models-manager/models.json::models[*].context_window; src/manager.rs::find_model_by_longest_prefix/find_model_by_namespaced_suffix; src/model_info.rs::model_info_from_slug |
-| `crates/ra-coding/src/skills/parser.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/parser.rs |
+| `crates/ra-skills/src/parser.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/parser.rs |
 | `crates/ra-coding/src/skills/config.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/config/src/skills_config.rs::SkillConfig/SkillConfigRuleSelector/SkillConfigRule/SkillConfigRules/skill_config_rules_from_stack/skill_config_rule_selector |
-| `crates/ra-coding/src/skills/discovery.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/loader/{discovery,host,host_merge,namespace}.rs; host_service.rs::build_skill_outcome; provider/host.rs::catalog_entry_from_skill; codex-rs/exec-server/src/local_file_system.rs::sync_walk; codex-rs/utils/plugins/src/plugin_namespace.rs |
-| `crates/ra-coding/src/skills/metadata.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/{metadata,model,interface}.rs; codex-rs/protocol/src/protocol.rs::Product |
+| `crates/ra-skills/src/discovery.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/loader/{discovery,host,host_merge,namespace}.rs; host_service.rs::build_skill_outcome; provider/host.rs::catalog_entry_from_skill; codex-rs/exec-server/src/local_file_system.rs::sync_walk; codex-rs/utils/plugins/src/plugin_namespace.rs |
+| `crates/ra-skills/src/metadata.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/{metadata,model,interface}.rs; codex-rs/protocol/src/protocol.rs::Product |
 | `crates/ra-tools/src/skills_ns/host_aliases.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/host_aliases.rs |
 | `crates/ra-tools/src/skills_ns/allocation.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/world_state_catalogs.rs::render_catalogs/render_with_cloud_limit/rebalance_to_retain_all_skills (first-step allocation without previous world state) |
 | `crates/ra-tools/src/skills_ns/render_dedup.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/render_dedup.rs |
 | `tests/it-coding/tests/skill_access_paths.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/utils/absolute-path/src/lib.rs tests::canonicalize_preserving_symlinks_keeps_logical_symlink_path/canonicalize_preserving_symlinks_keeps_logical_missing_child_under_symlink; protocol/src/permissions.rs tests::effective_runtime_roots_preserve_symlinked_paths/project_roots_special_path_preserves_symlinked_root (path identity assertions adapted to local read entries) |
-| `tests/it-coding/tests/skill_frontmatter.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/parser_tests.rs |
+| `tests/it-skills/tests/parser.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/parser_tests.rs |
+| `tests/it-skills/src/lib.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/utils/absolute-path/src/lib.rs::test_support (test_path_buf, PathBufExt) |
+| `tests/it-skills/tests/host_service.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/host_service_tests.rs (skills_for_cwd_uses_cached_result_until_force_reload and its helpers) |
+| `tests/it-skills/tests/interface.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/interface_tests.rs |
+| `tests/it-skills/tests/loading.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/loading_tests.rs |
+| `tests/it-skills/tests/mentions.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/mentions_tests.rs |
+| `tests/it-skills/tests/model.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/model_tests.rs |
+| `tests/it-skills/tests/selection.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/selection_tests.rs |
 | `tests/it-coding/tests/skill_discovery.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/loader/{discovery_tests,namespace_tests,host_merge_tests}.rs (symlinked skill files, external/ancestor namespace inheritance, native path order, and first-root scope) |
 | `tests/it-coding/tests/skill_config_rules.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/config/src/skills_config_tests.rs (rule resolution and configuration-entry conversion); codex-rs/ext/skills/src/host_service_tests.rs (ordered overrides and per-configuration enablement isolation) |
 | `crates/ra-tools/src/skills_ns/catalog.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/catalog.rs |
@@ -720,28 +728,30 @@ An optional final license column overrides the default Apache-2.0 source license
 | `tests/it-exec/tests/system_commands.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/utils/path-utils/src/system_commands_tests.rs |
 | `tests/it-coding/tests/plugin_startup_sync.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugins/src/startup_sync_tests.rs |
 | `tests/it-coding/tests/marketplace_upgrade.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugins/src/marketplace_upgrade_tests.rs |
-| `crates/ra-coding/src/skills/model.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/model.rs |
-| `crates/ra-coding/src/skills/loading.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/loading.rs |
-| `crates/ra-coding/src/skills/interface.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/interface.rs |
-| `crates/ra-coding/src/skills/metadata_parser.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/metadata.rs |
-| `crates/ra-coding/src/skills/mentions.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/mentions.rs |
-| `crates/ra-coding/src/skills/selection.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/selection.rs |
-| `crates/ra-coding/src/skills/name_counts.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/name_counts.rs |
+| `crates/ra-skills/src/model.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/model.rs |
+| `crates/ra-skills/src/loading.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/loading.rs |
+| `crates/ra-skills/src/interface.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/interface.rs |
+| `crates/ra-skills/src/metadata_parser.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/metadata.rs |
+| `crates/ra-skills/src/mentions.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/mentions.rs |
+| `crates/ra-skills/src/selection.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/selection.rs |
+| `crates/ra-skills/src/name_counts.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/name_counts.rs |
 | `crates/ra-plugin/src/skill_roots.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/utils/plugins/src/lib.rs |
 | `crates/ra-plugin/src/contributions.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/plugin/src/lib.rs |
 | `crates/ra-plugin/src/load_outcome.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/plugin/src/load_outcome.rs |
 | `tests/it-plugin/tests/load_outcome.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/plugin/src/load_outcome.rs (shared skill-root regression) |
-| `crates/ra-coding/src/skills/host_loader/host.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/loader/host.rs |
-| `crates/ra-coding/src/skills/host_loader/discovery.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/loader/discovery.rs |
-| `crates/ra-coding/src/skills/host_loader/metadata.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/loader/metadata.rs |
-| `crates/ra-coding/src/skills/host_loader/namespace.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/loader/namespace.rs |
-| `crates/ra-coding/src/skills/host_loader/host_merge.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/loader/host_merge.rs |
-| `crates/ra-coding/src/skills/host_loader.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/loader/mod.rs |
-| `crates/ra-coding/src/skills/host_outcome.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/host_outcome.rs |
-| `crates/ra-coding/src/skills/host_snapshot.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/host_snapshot.rs |
-| `crates/ra-coding/src/skills/host_roots.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/host_roots.rs |
-| `crates/ra-coding/src/skills/host_service.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/host_service.rs |
+| `crates/ra-skills/src/host_loader/host.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/loader/host.rs |
+| `crates/ra-skills/src/host_loader/discovery.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/loader/discovery.rs |
+| `crates/ra-skills/src/host_loader/metadata.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/loader/metadata.rs |
+| `crates/ra-skills/src/host_loader/namespace.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/loader/namespace.rs |
+| `crates/ra-skills/src/host_loader/host_merge.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/loader/host_merge.rs |
+| `crates/ra-skills/src/host_loader.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/loader/mod.rs |
+| `crates/ra-skills/src/host_outcome.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/host_outcome.rs |
+| `crates/ra-skills/src/host_snapshot.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/host_snapshot.rs |
+| `crates/ra-skills/src/host_roots.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/host_roots.rs |
+| `crates/ra-skills/src/host_service.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/host_service.rs |
 | `crates/ra-coding/src/skills/system.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/lib.rs |
+| `crates/ra-coding/src/skills/service.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/ext/skills/src/host_service.rs::HostSkillsService::new/new_with_restriction_product (bundled sample installation) |
+| `crates/ra-skills/src/system.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/skills/src/lib.rs::system_cache_root_dir/SystemSkillsError |
 | `crates/ra-coding/src/plugins/loader.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugins/src/loader.rs |
 | `crates/ra-coding/src/plugins/agent_plugin_mcp_overlay.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugins/src/agent_plugin_mcp_overlay.rs |
 | `crates/ra-coding/src/plugins/app_config.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/connectors/src/plugin_config.rs |

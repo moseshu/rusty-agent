@@ -7,15 +7,15 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::plugins::PluginSkillRoot;
-use crate::plugins::migrated_command_skills_root;
-use crate::skills::LoadedSkillRoot;
-use crate::skills::SkillProduct as Product;
-use crate::skills::SkillRootSnapshots;
+use crate::LoadedSkillRoot;
+use crate::SkillProduct as Product;
+use crate::SkillRootSnapshots;
 use futures::FutureExt;
 use futures::StreamExt;
 use ra_filesystem::ExecutorFileSystem;
 use ra_paths::PathUri;
+use ra_plugin::PluginSkillRoot;
+use ra_plugin::migrated_command_skills_root;
 use ra_tools::skills_ns::catalog::SkillScope;
 use tokio::sync::OnceCell;
 use tokio::sync::Semaphore;
@@ -24,9 +24,9 @@ use super::HostSkillRoot;
 use super::MAX_CONCURRENT_ROOT_SCANS;
 use super::host::HostSkillRootSnapshot;
 use super::load_host_skill_root;
-use crate::skills::SkillLoadOutcome;
-use crate::skills::host_service::RequestSkillRootSnapshots;
-use crate::skills::host_service::config_skill_root_cache_key;
+use crate::SkillLoadOutcome;
+use crate::host_service::RequestSkillRootSnapshots;
+use crate::host_service::config_skill_root_cache_key;
 
 pub(crate) async fn load_and_merge_host_skill_roots(
     roots: Vec<HostSkillRoot>,

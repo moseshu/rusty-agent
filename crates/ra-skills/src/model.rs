@@ -3,7 +3,7 @@
     missing_docs,
     reason = "Retain source skill metadata, loading and snapshot contracts."
 )]
-use crate::skills::SkillProduct as Product;
+use crate::SkillProduct as Product;
 use ra_paths::AbsolutePathBuf;
 use ra_paths::PathUri;
 use ra_tools::skills_ns::catalog::SkillScope;

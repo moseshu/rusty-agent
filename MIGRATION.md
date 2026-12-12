@@ -13,6 +13,30 @@ Every crate now declares `rust-version = "1.99.1"`, matching the toolchain pinne
 `rust-toolchain.toml` and used by CI. It was 1.91, and 1.94.1 for `ra-aws-auth`, `ra-coding` and
 `ra-cli`. Build with Rust 1.99.1 or later; older compilers stop with a version error.
 
+### Skills move to `ra-skills`
+
+Skill parsing, selection and Host skill loading moved from `ra_coding::skills` into the new
+`ra-skills` crate. Existing `ra_coding::skills` paths keep compiling with the same meaning, and
+`Product` moved from `ra-protocol` into `ra-plugin` with the old path re-exported. These paths now
+name product types rather than re-exports:
+
+- `ra_coding::skills::HostSkillsService` wraps `ra_skills::HostSkillsService`. Its `new` and
+  `new_with_restriction_product` still install the coding product's bundled sample skills; the
+  shared service installs none unless a host passes an installer to
+  `ra_skills::HostSkillsService::new_with_system_skills`. Use `shared()` to reach the shared
+  service.
+- `SkillConfig`, `SkillConfigRule`, `SkillConfigRuleSelector` and `SkillConfigRules`, the
+  native-path Host rules, and the `SkillDiscoveryConfig` builder that takes them stay in
+  `ra_coding::skills`, with unchanged signatures (including the `const` builder methods) and exact
+  path matching. The builder produces `ra_skills::SkillDiscoveryConfig` (`to_shared()`), whose
+  `with_config_rules` takes
+  `ra_config::SkillConfigRules`, for example from `ra_config::skill_config_rules_from_stack`.
+- `ra_coding::skills::PluginSkillRoot` is an alias for `ra_skills::SelectedPluginSkillRoot`, named
+  apart from the plugin skill root record `ra_plugin::PluginSkillRoot`.
+
+`ra_skills::collect_explicit_skill_mentions` takes `SkillSelectionInput` views; the
+`ra_coding::skills` function keeps its `&[UserInput]` signature.
+
 ### Hook event names in management responses
 
 The `eventName` values in `plugin/read` and `hooks/list` now use Codex v2 spellings such as

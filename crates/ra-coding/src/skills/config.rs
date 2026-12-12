@@ -1,7 +1,15 @@
 // Adapted from openai/codex (Apache-2.0) @ 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052, modified.
 //! Host skill enablement configuration entries and their effective ordered rules.
+//!
+//! These native-path rules are the coding product's historical Host form. Discovery in `ra-skills`
+//! takes the configuration crate's rules, and these convert into them.
 
-use std::{collections::HashSet, path::PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Component, Path, PathBuf},
+};
+
+use ra_paths::{AbsolutePathBuf, PathUri, normalize_windows_device_path};
 
 use serde::{Deserialize, Serialize};
 use tracing::warn;
@@ -120,6 +128,63 @@ impl SkillConfigRules {
 
         disabled_paths
     }
+}
+
+impl From<SkillConfigRules> for ra_config::SkillConfigRules {
+    /// Converts native path selectors into path URIs of the same path, the form Host discovery in
+    /// `ra-skills` matches.
+    ///
+    /// These selectors matched a canonical discovered path only when the two paths were equal, so
+    /// the conversion keeps exactly that. A selector not in the canonical form discovery produces
+    /// (on Windows, the `\\?\` namespace) never equalled a discovered path and is dropped rather
+    /// than matched in its normalized form.
+    fn from(rules: SkillConfigRules) -> Self {
+        let entries = rules
+            .entries
+            .into_iter()
+            .filter_map(|rule| {
+                let selector = match rule.selector {
+                    SkillConfigRuleSelector::Name(name) => {
+                        ra_config::SkillConfigRuleSelector::Name(name)
+                    }
+                    SkillConfigRuleSelector::Path(path) => {
+                        ra_config::SkillConfigRuleSelector::Path(exact_path_uri(&path)?)
+                    }
+                };
+                Some(ra_config::SkillConfigRule {
+                    selector,
+                    enabled: rule.enabled,
+                })
+            })
+            .collect();
+        Self { entries }
+    }
+}
+
+/// The path URI of a selector that can equal only the identical canonical discovered path.
+///
+/// Discovery canonicalizes skill paths with `std::fs::canonicalize`, and the shared rules compare
+/// both sides after absolute-path normalization. On Windows, require a verbatim path and allow
+/// normalization to remove a drive or UNC namespace prefix. Paths that cannot be represented as
+/// UTF-8 retain their native spelling and use the same opaque URI as the discovered path.
+fn exact_path_uri(path: &Path) -> Option<PathUri> {
+    let absolute = AbsolutePathBuf::from_absolute_path_checked(path).ok()?;
+    let without_namespace = if cfg!(windows) {
+        let mut components = path.components();
+        if !matches!(components.next(), Some(Component::Prefix(prefix)) if prefix.kind().is_verbatim())
+            || components
+                .any(|component| matches!(component, Component::CurDir | Component::ParentDir))
+        {
+            return None;
+        }
+        path.to_str()
+            .and_then(normalize_windows_device_path)
+            .map(PathBuf::from)
+    } else {
+        None
+    };
+    (absolute.as_path() == without_namespace.as_deref().unwrap_or(path))
+        .then(|| PathUri::from_abs_path(&absolute))
 }
 
 fn skill_config_rule_selector(entry: &SkillConfig) -> Option<SkillConfigRuleSelector> {

@@ -11,11 +11,11 @@ use std::hash::Hasher;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use crate::skills::SkillProduct as Product;
+use crate::SkillProduct as Product;
 use ra_paths::AbsolutePathBuf;
 use ra_paths::PathUri;
 
-use crate::skills::SkillMetadata;
+use crate::SkillMetadata;
 
 /// A skill document that could not be read, parsed, or validated.
 #[derive(Debug, Clone, PartialEq, Eq)]

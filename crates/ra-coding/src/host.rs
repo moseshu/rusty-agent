@@ -628,10 +628,10 @@ impl CodingHost {
             ));
         }
         if let Some(config) = &self.skill_discovery {
-            providers = providers.with_host_provider(Arc::new(crate::skills::HostSkillProvider {
-                config: config.clone(),
-                workspace_root: self.workspace.root().to_path_buf(),
-            }));
+            providers = providers.with_host_provider(Arc::new(ra_skills::HostSkillProvider::new(
+                config.to_shared(),
+                self.workspace.root(),
+            )));
         }
         Some(providers)
             .filter(|providers| {

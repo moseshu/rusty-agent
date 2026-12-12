@@ -5,28 +5,18 @@
 )]
 use include_dir::Dir;
 use ra_paths::AbsolutePathBuf;
+use ra_skills::{SystemSkillsError, system_cache_root_dir};
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::Hash;
 use std::hash::Hasher;
 
-use thiserror::Error;
-
 const SYSTEM_SKILLS_DIR: Dir =
     include_dir::include_dir!("$CARGO_MANIFEST_DIR/src/skills/assets/samples");
 
-const SYSTEM_SKILLS_DIR_NAME: &str = ".system";
 const SKILLS_DIR_NAME: &str = "skills";
 const SYSTEM_SKILLS_MARKER_FILENAME: &str = ".codex-system-skills.marker";
 const SYSTEM_SKILLS_MARKER_SALT: &str = "v1";
-
-/// Returns the on-disk cache location for embedded system skills from an absolute `RA_HOME`.
-#[must_use]
-pub fn system_cache_root_dir(codex_home: &AbsolutePathBuf) -> AbsolutePathBuf {
-    codex_home
-        .join(SKILLS_DIR_NAME)
-        .join(SYSTEM_SKILLS_DIR_NAME)
-}
 
 /// Installs embedded system skills into `RA_HOME/skills/.system`.
 ///
@@ -39,7 +29,7 @@ pub fn system_cache_root_dir(codex_home: &AbsolutePathBuf) -> AbsolutePathBuf {
 pub fn install_system_skills(codex_home: &AbsolutePathBuf) -> Result<(), SystemSkillsError> {
     let skills_root_dir = codex_home.join(SKILLS_DIR_NAME);
     fs::create_dir_all(skills_root_dir.as_path())
-        .map_err(|source| SystemSkillsError::io("create skills root dir", source))?;
+        .map_err(|source| io_error("create skills root dir", source))?;
 
     let dest_system = system_cache_root_dir(codex_home);
 
@@ -53,18 +43,18 @@ pub fn install_system_skills(codex_home: &AbsolutePathBuf) -> Result<(), SystemS
 
     if dest_system.as_path().exists() {
         fs::remove_dir_all(dest_system.as_path())
-            .map_err(|source| SystemSkillsError::io("remove existing system skills dir", source))?;
+            .map_err(|source| io_error("remove existing system skills dir", source))?;
     }
 
     write_embedded_dir(&SYSTEM_SKILLS_DIR, &dest_system)?;
     fs::write(marker_path.as_path(), format!("{expected_fingerprint}\n"))
-        .map_err(|source| SystemSkillsError::io("write system skills marker", source))?;
+        .map_err(|source| io_error("write system skills marker", source))?;
     Ok(())
 }
 
 fn read_marker(path: &AbsolutePathBuf) -> Result<String, SystemSkillsError> {
     Ok(fs::read_to_string(path.as_path())
-        .map_err(|source| SystemSkillsError::io("read system skills marker", source))?
+        .map_err(|source| io_error("read system skills marker", source))?
         .trim()
         .to_string())
 }
@@ -107,26 +97,24 @@ fn collect_fingerprint_items(dir: &Dir<'_>, items: &mut Vec<(String, Option<u64>
 /// Preserves the embedded directory structure.
 fn write_embedded_dir(dir: &Dir<'_>, dest: &AbsolutePathBuf) -> Result<(), SystemSkillsError> {
     fs::create_dir_all(dest.as_path())
-        .map_err(|source| SystemSkillsError::io("create system skills dir", source))?;
+        .map_err(|source| io_error("create system skills dir", source))?;
 
     for entry in dir.entries() {
         match entry {
             include_dir::DirEntry::Dir(subdir) => {
                 let subdir_dest = dest.join(subdir.path());
-                fs::create_dir_all(subdir_dest.as_path()).map_err(|source| {
-                    SystemSkillsError::io("create system skills subdir", source)
-                })?;
+                fs::create_dir_all(subdir_dest.as_path())
+                    .map_err(|source| io_error("create system skills subdir", source))?;
                 write_embedded_dir(subdir, dest)?;
             }
             include_dir::DirEntry::File(file) => {
                 let path = dest.join(file.path());
                 if let Some(parent) = path.as_path().parent() {
-                    fs::create_dir_all(parent).map_err(|source| {
-                        SystemSkillsError::io("create system skills file parent", source)
-                    })?;
+                    fs::create_dir_all(parent)
+                        .map_err(|source| io_error("create system skills file parent", source))?;
                 }
                 fs::write(path.as_path(), file.contents())
-                    .map_err(|source| SystemSkillsError::io("write system skill file", source))?;
+                    .map_err(|source| io_error("write system skill file", source))?;
             }
         }
     }
@@ -134,18 +122,6 @@ fn write_embedded_dir(dir: &Dir<'_>, dest: &AbsolutePathBuf) -> Result<(), Syste
     Ok(())
 }
 
-#[derive(Debug, Error)]
-pub enum SystemSkillsError {
-    #[error("io error while {action}: {source}")]
-    Io {
-        action: &'static str,
-        #[source]
-        source: std::io::Error,
-    },
-}
-
-impl SystemSkillsError {
-    fn io(action: &'static str, source: std::io::Error) -> Self {
-        Self::Io { action, source }
-    }
+fn io_error(action: &'static str, source: std::io::Error) -> SystemSkillsError {
+    SystemSkillsError::Io { action, source }
 }

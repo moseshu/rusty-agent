@@ -6,12 +6,12 @@
 use std::collections::HashSet;
 use std::io;
 
-use crate::plugins::DISCOVERABLE_PLUGIN_MANIFEST_PATHS;
-use crate::plugins::SkillDiscoveryMode;
 use ra_filesystem::EnvironmentAccess;
 use ra_filesystem::WalkEntryKind;
 use ra_filesystem::WalkOptions;
 use ra_paths::PathUri;
+use ra_plugin::DISCOVERABLE_PLUGIN_MANIFEST_PATHS;
+use ra_plugin::SkillDiscoveryMode;
 
 use super::MAX_SCAN_DEPTH;
 use super::MAX_SKILLS_DIRS_PER_ROOT;

@@ -5,13 +5,13 @@
 )]
 //! Parses optional skill YAML metadata with shared host and executor validation.
 
-use crate::skills::SkillProduct as Product;
+use crate::SkillProduct as Product;
 use serde::Deserialize;
 
-use crate::skills::SkillDependencies;
-use crate::skills::SkillInterfaceFile;
-use crate::skills::SkillPolicy;
-use crate::skills::SkillToolDependency;
+use crate::SkillDependencies;
+use crate::SkillInterfaceFile;
+use crate::SkillPolicy;
+use crate::SkillToolDependency;
 
 const MAX_DEPENDENCY_TYPE_LEN: usize = 64;
 const MAX_DEPENDENCY_TRANSPORT_LEN: usize = 64;

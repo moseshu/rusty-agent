@@ -10,6 +10,7 @@ path = "src/lib.rs"
 
 [dev-dependencies]
 ra-plugin = { path = "../../crates/ra-plugin" }
+ra-skills = { path = "../../crates/ra-skills" }
 dirs = "6"
 indexmap = { version = "2", features = ["serde"] }
 ra-filesystem = { path = "../../crates/ra-filesystem" }

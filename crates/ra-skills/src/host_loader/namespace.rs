@@ -6,10 +6,10 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 
-use crate::plugins::plugin_namespace_for_root_uri;
 use futures::StreamExt;
 use ra_filesystem::EnvironmentAccess;
 use ra_paths::PathUri;
+use ra_plugin::plugin_namespace_for_root_uri;
 
 use super::discovery::MAX_CONCURRENT_SKILL_LOADS;
 

@@ -1,10 +1,7 @@
 // Adapted from openai/codex (Apache-2.0) @ 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052, modified.
-//! The upstream parser cases compile against the same private implementation.
-#[path = "../../../crates/ra-coding/src/skills/parser.rs"]
-mod parser;
-
-use parser::ParsedSkillFrontmatter;
-use parser::parse_skill_frontmatter_metadata;
+//! The upstream parser cases against the public parser.
+use ra_skills::ParsedSkillFrontmatter;
+use ra_skills::parse_skill_frontmatter_metadata;
 
 #[test]
 fn parses_repairs_and_sanitizes_frontmatter() {

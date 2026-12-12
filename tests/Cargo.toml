@@ -29,6 +29,7 @@ members = [
     "it-filesystem",
     "it-file-watcher",
     "it-plugin",
+    "it-skills",
     "it-executor-protocol",
     "it-http",
     "it-aws-auth",

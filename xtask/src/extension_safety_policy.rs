@@ -45,6 +45,17 @@ const EXHAUSTIVE_ALLOWED: &[(&str, &str)] = &[
         "crates/ra-plugin/src/plugin_namespace.rs",
         "AgentPluginSchemaStatus",
     ),
+    // Codex skills/src/interface.rs, mentions.rs, parser.rs and lib.rs: the asset-path policy,
+    // the two mention link kinds, the frontmatter parse errors and the system-skill install
+    // error are public and exhaustive upstream and were so at their `ra_coding::skills` paths,
+    // which still re-export them.
+    (
+        "crates/ra-skills/src/interface.rs",
+        "SkillInterfaceAssetPolicy",
+    ),
+    ("crates/ra-skills/src/mentions.rs", "ToolMentionKind"),
+    ("crates/ra-skills/src/parser.rs", "SkillParseError"),
+    ("crates/ra-skills/src/system.rs", "SystemSkillsError"),
     // Codex sandboxing/src/seatbelt.rs keeps allow-all and allowlist Unix-socket modes disjoint;
     // policy lowering matches both, and a third mode must be handled there, not defaulted.
     (
@@ -260,6 +271,25 @@ const PUBLIC_FIELDS_ALLOWED: &[(&str, &str)] = &[
     ("crates/ra-plugin/src/skill_roots.rs", "PluginIdentity"),
     ("crates/ra-plugin/src/skill_roots.rs", "PluginSkillRoot"),
     ("crates/ra-plugin/src/load_outcome.rs", "LoadedPlugin"),
+    // Codex skills/src (loading, metadata, model, parser) and ext/skills/src/host_outcome.rs
+    // records: public with public fields upstream, built by literal in the original tests and Host
+    // loaders, and so at their `ra_coding::skills` paths.
+    ("crates/ra-skills/src/host_outcome.rs", "SkillLoadOutcome"),
+    ("crates/ra-skills/src/loading.rs", "SkillError"),
+    ("crates/ra-skills/src/loading.rs", "LoadedSkillRoot"),
+    ("crates/ra-skills/src/loading.rs", "LoadedSkills"),
+    ("crates/ra-skills/src/loading.rs", "SkillRootLoadRequest"),
+    (
+        "crates/ra-skills/src/metadata_parser.rs",
+        "ParsedSkillMetadata",
+    ),
+    ("crates/ra-skills/src/model.rs", "SkillMetadata"),
+    ("crates/ra-skills/src/model.rs", "EnvironmentSkillMetadata"),
+    ("crates/ra-skills/src/model.rs", "SkillPolicy"),
+    ("crates/ra-skills/src/model.rs", "SkillInterface"),
+    ("crates/ra-skills/src/model.rs", "SkillDependencies"),
+    ("crates/ra-skills/src/model.rs", "SkillToolDependency"),
+    ("crates/ra-skills/src/parser.rs", "ParsedSkillFrontmatter"),
     // Codex plugin/src/manifest.rs: parsed manifests are generic over their resource locator and
     // are rebuilt field by field when owners map resources, as they were at the product path.
     ("crates/ra-plugin/src/manifest.rs", "PluginManifest"),

@@ -9,9 +9,9 @@ use std::fmt;
 use std::io;
 use std::sync::Arc;
 
-use crate::skills::SkillError;
-use crate::skills::SkillMetadata;
-use ra_executor::LOCAL_FS;
+use crate::SkillError;
+use crate::SkillMetadata;
+use ra_exec::filesystem::LOCAL_FS;
 use ra_filesystem::ExecutorFileSystem;
 use ra_filesystem::ReadFileOptions;
 use ra_paths::AbsolutePathBuf;
@@ -59,7 +59,8 @@ impl SkillLoadOutcome {
         !self.disabled_paths.contains(&skill.path_to_skills_md)
     }
 
-    pub(crate) fn skills_with_enabled(&self) -> impl Iterator<Item = (&SkillMetadata, bool)> {
+    /// Returns every loaded skill paired with whether it is enabled, in discovery order.
+    pub fn skills_with_enabled(&self) -> impl Iterator<Item = (&SkillMetadata, bool)> {
         self.skills
             .iter()
             .map(|skill| (skill, self.is_skill_enabled(skill)))
@@ -91,23 +92,27 @@ impl SkillLoadOutcome {
         self
     }
 
-    pub(crate) fn is_agent_plugin_skill(&self, skill: &SkillMetadata) -> bool {
+    /// Whether a loaded skill came from an Agent Plugin root.
+    #[must_use]
+    pub fn is_agent_plugin_skill(&self, skill: &SkillMetadata) -> bool {
         self.agent_plugin_skill_paths
             .contains(&skill.path_to_skills_md)
     }
 
     /// Returns the discovery root that supplied a loaded skill path.
-    pub(crate) fn skill_root_for_path(&self, path: &PathUri) -> Option<&AbsolutePathBuf> {
+    #[must_use]
+    pub fn skill_root_for_path(&self, path: &PathUri) -> Option<&AbsolutePathBuf> {
         self.skill_root_by_path.get(path)
     }
 
     /// Returns the logical path used to discover a canonical skill path.
-    pub(crate) fn skill_discovery_path_for_path(&self, path: &PathUri) -> Option<&PathUri> {
+    #[must_use]
+    pub fn skill_discovery_path_for_path(&self, path: &PathUri) -> Option<&PathUri> {
         self.skill_discovery_path_by_path.get(path)
     }
 
     /// Returns loaded skill roots in discovery order.
-    pub(crate) fn skill_roots_in_discovery_order(&self) -> impl Iterator<Item = &AbsolutePathBuf> {
+    pub fn skill_roots_in_discovery_order(&self) -> impl Iterator<Item = &AbsolutePathBuf> {
         self.skill_roots.iter()
     }
 
@@ -133,7 +138,7 @@ impl SkillLoadOutcome {
     }
 }
 
-impl crate::skills::ImplicitSkillLookup for SkillLoadOutcome {
+impl crate::ImplicitSkillLookup for SkillLoadOutcome {
     fn implicit_skill_for_scripts_dir(&self, path: &AbsolutePathBuf) -> Option<&SkillMetadata> {
         self.implicit_skills_by_scripts_dir
             .get(&PathUri::from_abs_path(path))
@@ -145,7 +150,7 @@ impl crate::skills::ImplicitSkillLookup for SkillLoadOutcome {
     }
 }
 
-impl crate::skills::ExplicitSkillLookup for SkillLoadOutcome {
+impl crate::ExplicitSkillLookup for SkillLoadOutcome {
     fn skills(&self) -> &[SkillMetadata] {
         &self.skills
     }

@@ -9,15 +9,15 @@ use std::collections::HashSet;
 use ra_paths::AbsolutePathBuf;
 use ra_paths::LegacyAppPathString;
 use ra_paths::PathUri;
-use ra_protocol::server::protocol::UserInput;
+use std::path::Path;
 
-use crate::skills::SkillMetadata;
-use crate::skills::ToolMentionKind;
-use crate::skills::ToolMentions;
-use crate::skills::build_skill_name_counts;
-use crate::skills::extract_tool_mentions;
-use crate::skills::normalize_skill_path;
-use crate::skills::tool_kind_for_path;
+use crate::SkillMetadata;
+use crate::ToolMentionKind;
+use crate::ToolMentions;
+use crate::build_skill_name_counts;
+use crate::extract_tool_mentions;
+use crate::normalize_skill_path;
+use crate::tool_kind_for_path;
 
 /// Supplies ordered skills, disabled identities, and discovery paths for explicit selection.
 ///
@@ -35,9 +35,28 @@ pub trait ExplicitSkillLookup {
     }
 }
 
+/// The parts of a user input that explicit skill selection reads.
+///
+/// Codex passes its core protocol's `UserInput` here. That type lives in this workspace's app-server
+/// protocol crate, which a skills crate does not depend on, so hosts project their inputs into this
+/// view; inputs of any other kind take no part in selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SkillSelectionInput<'a> {
+    /// Plain text scanned for `$skill-name` mentions.
+    Text(&'a str),
+    /// A structured skill selection.
+    Skill {
+        /// The selected skill name.
+        name: &'a str,
+        /// The selected `SKILL.md` path, relative paths resolving against the current directory.
+        path: &'a Path,
+    },
+}
+
 /// Collect explicitly mentioned skills from structured and text mentions.
 ///
-/// Structured `UserInput::Skill` selections are resolved first by path against
+/// Structured `SkillSelectionInput::Skill` selections are resolved first by path against
 /// enabled skills. Text inputs are then scanned to extract `$skill-name` tokens, and we
 /// iterate loaded skills in their existing order to preserve prior ordering semantics.
 /// Explicit paths match either a skill's canonical identity or its logical discovery
@@ -48,7 +67,7 @@ pub trait ExplicitSkillLookup {
 /// `N_t` = number of text inputs, `M` = max mentions parsed from a single text input.
 #[allow(clippy::implicit_hasher, reason = "Retain the source signature.")]
 pub fn collect_explicit_skill_mentions(
-    inputs: &[UserInput],
+    inputs: &[SkillSelectionInput<'_>],
     loaded_skills: &impl ExplicitSkillLookup,
     connector_slug_counts: &HashMap<String, usize>,
 ) -> Vec<SkillMetadata> {
@@ -66,8 +85,8 @@ pub fn collect_explicit_skill_mentions(
     let mut blocked_plain_names: HashSet<String> = HashSet::new();
 
     for input in inputs {
-        if let UserInput::Skill { name, path, .. } = input {
-            blocked_plain_names.insert(name.clone());
+        if let SkillSelectionInput::Skill { name, path } = *input {
+            blocked_plain_names.insert(name.to_string());
             let Ok(path) = AbsolutePathBuf::relative_to_current_dir(path) else {
                 continue;
             };
@@ -101,7 +120,7 @@ pub fn collect_explicit_skill_mentions(
     }
 
     for input in inputs {
-        if let UserInput::Text { text, .. } = input {
+        if let SkillSelectionInput::Text(text) = *input {
             let mentioned_names = extract_tool_mentions(text);
             select_skills_from_mentions(
                 &selection_context,

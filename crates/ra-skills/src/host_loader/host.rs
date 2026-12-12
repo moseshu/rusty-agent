@@ -6,13 +6,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::plugins::PluginIdentity;
-use crate::plugins::PluginSkillRoot;
-use crate::plugins::SkillDiscoveryMode;
-use crate::skills::ParsedSkillFrontmatter;
-use crate::skills::SkillError;
-use crate::skills::SkillMetadata;
-use crate::skills::parse_skill_frontmatter_metadata;
+use crate::ParsedSkillFrontmatter;
+use crate::SkillError;
+use crate::SkillMetadata;
+use crate::parse_skill_frontmatter_metadata;
 use futures::StreamExt;
 use ra_filesystem::ExecutorFileSystem;
 use ra_filesystem::FileSystemEnvironmentAccessor;
@@ -20,6 +17,9 @@ use ra_filesystem::GetMetadataOptions;
 use ra_filesystem::ReadFileOptions;
 use ra_paths::AbsolutePathBuf;
 use ra_paths::PathUri;
+use ra_plugin::PluginIdentity;
+use ra_plugin::PluginSkillRoot;
+use ra_plugin::SkillDiscoveryMode;
 use ra_tools::skills_ns::catalog::SkillScope;
 use tracing::error;
 

@@ -8,7 +8,7 @@ use std::collections::HashSet;
 
 use ra_paths::PathUri;
 
-use crate::skills::SkillMetadata;
+use crate::SkillMetadata;
 
 /// Counts how often each skill name appears (exact and ASCII-lowercase), excluding disabled paths.
 #[must_use]

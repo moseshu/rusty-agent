@@ -5,7 +5,7 @@
 use serde::Deserialize;
 
 /// Product labels shared with marketplace policy, preserving the existing skill-facing name.
-pub use ra_protocol::server::protocol::Product as SkillProduct;
+pub use ra_plugin::Product as SkillProduct;
 
 #[derive(Default, Deserialize)]
 pub(super) struct SkillMetadataFile {
