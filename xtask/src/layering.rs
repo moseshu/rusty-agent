@@ -74,6 +74,8 @@ const LAYERS: &[(&str, Layer)] = &[
     ("ra-paths", Layer::Service),
     ("ra-config", Layer::Service),
     ("ra-plugin", Layer::Service),
+    ("ra-hooks-protocol", Layer::Service),
+    ("ra-hooks", Layer::Service),
     ("ra-network-proxy", Layer::Service),
     ("ra-filesystem", Layer::Service),
     ("ra-file-watcher", Layer::Service),
@@ -240,6 +242,10 @@ const ALLOWED_INTERNAL_DEPS: &[(&str, &[&str])] = &[
             // Product labels shared with skill and plugin metadata, as Codex's app-server protocol
             // takes them from its core protocol crate.
             "ra-plugin",
+            // Hook run records, which the hook engine reports with and Codex keeps in its core
+            // protocol crate; the old protocol paths re-export them. Only the record crate, never
+            // the engine, so the app server does not pull in hook execution.
+            "ra-hooks-protocol",
             "ra-executor-protocol",
             "ra-config",
             "ra-core",
@@ -306,6 +312,25 @@ const ALLOWED_INTERNAL_DEPS: &[(&str, &[&str])] = &[
             "ra-tools",
         ],
     ),
+    // The hook run records of Codex's core protocol crate, shared by the hook engine and the app
+    // server so that neither depends on the other. Records only: event names from the kernel and
+    // absolute source paths.
+    ("ra-hooks-protocol", &["ra-core", "ra-paths"]),
+    // Codex's hooks crate: configured hook discovery, trust, matchers, command and MCP execution.
+    // It reads configuration layers and plugin hook sources the way Codex's crate reads its config
+    // and plugin crates, spawns handler processes through `ra-exec` as Codex does through its
+    // process utilities, and reports runs with the records of `ra-hooks-protocol`.
+    (
+        "ra-hooks",
+        &[
+            "ra-config",
+            "ra-core",
+            "ra-exec",
+            "ra-hooks-protocol",
+            "ra-paths",
+            "ra-plugin",
+        ],
+    ),
     // `ra-macros` is gone from this list: it was here only for the `apply_patch` input schema, and
     // that tool now lives in `ra-tools`. `ra-patch` stays — the dangerous-action detector reads a
     // `PatchPlan` to produce approval facts, without applying anything.
@@ -315,6 +340,7 @@ const ALLOWED_INTERNAL_DEPS: &[(&str, &[&str])] = &[
             "ra-network-proxy",
             "ra-plugin",
             "ra-skills",
+            "ra-hooks",
             "ra-config",
             "ra-http",
             "ra-aws-auth",

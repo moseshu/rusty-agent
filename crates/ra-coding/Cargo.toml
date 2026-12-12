@@ -11,7 +11,7 @@ repository.workspace = true
 workspace = true
 
 [features]
-test-api = ["ra-config/test-api", "ra-login/test-api"]
+test-api = ["ra-config/test-api", "ra-hooks/test-api", "ra-login/test-api"]
 
 [dependencies]
 ra-network-proxy.workspace = true
@@ -32,6 +32,7 @@ ra-executor = { workspace = true }
 ra-config = { workspace = true }
 ra-plugin.workspace = true
 ra-skills.workspace = true
+ra-hooks.workspace = true
 regex = { workspace = true }
 base64 = { workspace = true }
 regex-lite = { workspace = true }

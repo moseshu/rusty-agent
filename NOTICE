@@ -312,17 +312,18 @@ local upstream checkouts used for the port; each file lists its original source.
 | `tests/it-paths/tests/path_api_string.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/utils/path-uri/src/api_path_string_tests.rs |
 | `tests/it-paths/tests/path_config.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/utils/path-uri/src/config_path_tests.rs |
 | `tests/it-paths/tests/path_platform.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/utils/path-uri/src/platform_tests.rs |
-| `crates/ra-coding/src/hooks/matcher.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/engine/matcher.rs; hooks/src/events/common.rs::matcher_pattern_for_event/matches_matcher/matcher_inputs |
-| `crates/ra-coding/src/hooks/output_parser.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/engine/output_parser.rs (complete production parsing and validation) |
-| `crates/ra-coding/src/hooks/output_wire.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/schema.rs (complete output wire records and their schema dependencies; input records and fixture writer are not included) |
-| `crates/ra-coding/src/hooks/trust.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/engine/discovery.rs::NormalizedHookIdentity/hook_hash/hook_trust_status/hook_enabled/hook_trusted_hash |
-| `crates/ra-coding/src/hooks/timing.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/engine/discovery.rs::normalize_command_hook; hooks/src/events/session_end.rs (timeout constants) |
-| `crates/ra-protocol/src/server/protocol/hooks.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/protocol/src/protocol.rs::HookTrustStatus (without TS/JsonSchema export; non-exhaustive Rust enum) |
+| `crates/ra-hooks/src/matcher.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/engine/matcher.rs; hooks/src/events/common.rs::matcher_pattern_for_event/matches_matcher/matcher_inputs |
+| `crates/ra-hooks/src/output_parser.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/engine/output_parser.rs (complete production parsing and validation) |
+| `crates/ra-hooks/src/output_wire.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/schema.rs (complete output wire records and their schema dependencies; input records and fixture writer are not included) |
+| `crates/ra-hooks/src/trust.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/engine/discovery.rs::NormalizedHookIdentity/hook_hash/hook_trust_status/hook_enabled/hook_trusted_hash |
+| `crates/ra-hooks/src/timing.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/engine/discovery.rs::normalize_command_hook; hooks/src/events/session_end.rs (timeout constants) |
+| `crates/ra-protocol/src/server/protocol/hooks.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/protocol/src/items.rs::HookPromptFragment (hook run records re-exported from ra-hooks-protocol) |
+| `crates/ra-hooks-protocol/src/lib.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/protocol/src/protocol.rs hook run records (HookTrustStatus without TS export, non-exhaustive Rust enum; HookRunSummary, HookStartedEvent, HookCompletedEvent and their enums) |
 | `crates/ra-protocol/src/server/protocol/hook_notifications.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/app-server-protocol/src/protocol/v2/hook.rs (hook run summary, HookStartedNotification, HookCompletedNotification; without TS export) |
 | `tests/it-config/tests/hook_config.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/config/src/hooks_tests.rs (all ten original tests) |
-| `tests/it-coding/tests/hook_matcher.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/events/common.rs::tests (all matcher cases) |
-| `tests/it-coding/tests/hook_output_parser.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/engine/output_parser.rs::tests (four original cases plus output-contract regressions) |
-| `crates/ra-coding/src/hooks.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/schema.rs::schema_for_type (test-api schema generation settings; product module exports) |
+| `tests/it-hooks/tests/matcher.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/events/common.rs::tests (all matcher cases) |
+| `tests/it-hooks/tests/output_parser.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/engine/output_parser.rs::tests (four original cases plus output-contract regressions) |
+| `crates/ra-hooks/src/lib.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/lib.rs; codex-rs/hooks/src/schema.rs::schema_for_type (test-api schema generation settings) |
 
 The metadata/title resolution, URL display-name behavior, and bare function-tool naming
 (original names and include_server_in_tool_names prefixes) in crates/ra-mcp/src/catalog.rs,
@@ -450,7 +451,7 @@ src/agents/run_internal/{prompt_cache_key,run_grouping,run_loop}.py,
 src/agents/{run_state,result}.py and tests/test_prompt_cache_key.py (MIT).
 See third_party/openai-agents-python.LICENSE for the retained license.
 
-The eleven JSON files under tests/it-coding/tests/fixtures/hooks_output are copied
+The eleven JSON files under tests/it-hooks/tests/fixtures/hooks_output are copied
 unchanged from openai/codex, revision 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052,
 codex-rs/hooks/schema/generated/*.output.schema.json (Apache-2.0). They are fixed
 upstream expectations for output wire-schema verification, not locally refreshed snapshots.
@@ -758,39 +759,42 @@ An optional final license column overrides the default Apache-2.0 source license
 | `crates/ra-coding/src/plugins/manager.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugins/src/manager.rs |
 | `crates/ra-coding/src/plugins/marketplace_context.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugins/src/marketplace_context.rs |
 | `crates/ra-coding/src/plugins/skill_snapshots.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core-plugins/src/skill_snapshots.rs |
-| `crates/ra-coding/src/hooks/declarations.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/declarations.rs |
-| `crates/ra-coding/src/hooks/registry.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/registry.rs |
-| `crates/ra-coding/src/hooks/config_rules.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/config_rules.rs |
-| `crates/ra-coding/src/hooks/legacy_notify.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/legacy_notify.rs |
-| `crates/ra-coding/src/hooks/mcp.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/mcp.rs |
+| `crates/ra-hooks/src/declarations.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/declarations.rs |
+| `crates/ra-hooks/src/registry.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/registry.rs |
+| `crates/ra-hooks/src/config_rules.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/config_rules.rs |
+| `crates/ra-hooks/src/legacy_notify.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/legacy_notify.rs |
+| `crates/ra-hooks/src/mcp.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/mcp.rs |
 | `crates/ra-coding/src/hook_mcp_executor.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core/src/hook_mcp_executor.rs |
 | `crates/ra-coding/src/thread_config.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/core/src/config/runtime_refresh.rs; codex-rs/core/src/session/config_refresh.rs |
 | `crates/ra-coding/src/thread_executor_mcp.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/core/src/session/mcp_runtime.rs::project_selected_environment_mcp_servers; codex-rs/core/src/mcp.rs::runtime_config_for_step; codex-rs/ext/mcp/src/plugin/discovery.rs::metadata_from_discovery; codex-rs/ext/mcp/src/plugin.rs::metadata_for_root |
 | `crates/ra-coding/src/thread_executor_mcp/readiness.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/core/src/environment_selection.rs::StartupRetry, resolve_snapshot, ready_environment_handles; codex-rs/core/src/session/mcp.rs::reconcile_mcp_runtime |
 | `crates/ra-coding/src/thread_hooks.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core/src/session/mod.rs::build_hooks_config; core/src/shell.rs::derive_exec_args (hook shell arguments) |
-| `crates/ra-coding/src/hooks/output_spill.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/output_spill.rs |
-| `crates/ra-coding/src/hooks/types.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/types.rs |
-| `crates/ra-coding/src/hooks/engine.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/engine/mod.rs |
-| `crates/ra-coding/src/hooks/engine/command_runner.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/engine/command_runner.rs |
-| `crates/ra-coding/src/hooks/engine/mcp_runner.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/engine/mcp_runner.rs |
-| `crates/ra-coding/src/hooks/engine/schema_loader.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/engine/schema_loader.rs |
-| `crates/ra-coding/src/hooks/engine/dispatcher.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/engine/dispatcher.rs |
-| `crates/ra-coding/src/hooks/engine/discovery.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/engine/discovery.rs |
-| `crates/ra-coding/src/hooks/events.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/events/mod.rs |
-| `crates/ra-coding/src/hooks/events/common.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/events/common.rs |
-| `crates/ra-coding/src/hooks/events/pre_tool_use.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/events/pre_tool_use.rs |
-| `crates/ra-coding/src/hooks/events/post_tool_use.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/events/post_tool_use.rs |
-| `crates/ra-coding/src/hooks/events/permission_request.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/events/permission_request.rs |
-| `crates/ra-coding/src/hooks/events/session_start.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/events/session_start.rs |
-| `crates/ra-coding/src/hooks/events/session_end.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/events/session_end.rs |
-| `crates/ra-coding/src/hooks/events/user_prompt_submit.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/events/user_prompt_submit.rs |
-| `crates/ra-coding/src/hooks/events/stop.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/events/stop.rs |
-| `crates/ra-coding/src/hooks/events/compact.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/events/compact.rs |
-| `crates/ra-coding/src/hooks/events/interrupt.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/events/interrupt.rs |
-| `crates/ra-coding/src/hooks/schema.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/schema.rs |
+| `crates/ra-hooks/src/output_spill.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/output_spill.rs |
+| `crates/ra-hooks/src/types.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/types.rs |
+| `crates/ra-hooks/src/engine.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/engine/mod.rs |
+| `crates/ra-hooks/src/engine/command_runner.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/engine/command_runner.rs |
+| `crates/ra-hooks/src/engine/mcp_runner.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/engine/mcp_runner.rs |
+| `crates/ra-hooks/src/engine/schema_loader.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/engine/schema_loader.rs |
+| `crates/ra-hooks/src/engine/dispatcher.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/engine/dispatcher.rs |
+| `crates/ra-hooks/src/engine/discovery.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/engine/discovery.rs |
+| `crates/ra-hooks/src/events.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/events/mod.rs |
+| `crates/ra-hooks/src/events/common.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/events/common.rs |
+| `crates/ra-hooks/src/events/pre_tool_use.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/events/pre_tool_use.rs |
+| `crates/ra-hooks/src/events/post_tool_use.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/events/post_tool_use.rs |
+| `crates/ra-hooks/src/events/permission_request.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/events/permission_request.rs |
+| `crates/ra-hooks/src/events/session_start.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/events/session_start.rs |
+| `crates/ra-hooks/src/events/session_end.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/events/session_end.rs |
+| `crates/ra-hooks/src/events/user_prompt_submit.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/events/user_prompt_submit.rs |
+| `crates/ra-hooks/src/events/stop.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/events/stop.rs |
+| `crates/ra-hooks/src/events/compact.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/events/compact.rs |
+| `crates/ra-hooks/src/events/interrupt.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/events/interrupt.rs |
+| `crates/ra-hooks/src/schema.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/schema.rs |
 | `crates/ra-exec/src/background_command.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/utils/process/src/lib.rs::background_command |
-| `tests/it-coding/tests/source_hooks_engine.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/engine/mod_tests.rs |
-| `tests/it-coding/tests/support/source_executable.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/utils/cargo-bin/src/executable.rs |
+| `tests/it-hooks/tests/engine.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/engine/mod_tests.rs |
+| `tests/it-hooks/tests/support/source_executable.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/utils/cargo-bin/src/executable.rs |
+| `tests/it-hooks/tests/command_runner.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/engine/command_runner_tests.rs (controlling-terminal re-exec uses an openpty harness in place of codex-utils-pty) |
+| `tests/it-hooks/tests/mcp_runner.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/engine/mcp_runner_tests.rs |
+| `tests/it-hooks/src/lib.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/utils/absolute-path/src/lib.rs::test_support (test_path_buf, PathBufExt) |
 | `crates/ra-config/src/managed_features.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core/src/config/managed_features.rs |
 | `crates/ra-mcp/src/registration_catalog.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/codex-mcp/src/catalog.rs |
 | `tests/it-config/tests/mcp_ema_sources.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/config/src/mcp_ema_tests.rs |
@@ -802,8 +806,8 @@ An optional final license column overrides the default Apache-2.0 source license
 | `tests/it-coding/tests/plugin_mentions.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core/src/plugins/mentions_tests.rs |
 | `tests/it-coding/tests/plugin_render.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core/src/plugins/render_tests.rs |
 | `crates/ra-coding/src/plugins/render.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core/src/plugins/render.rs; codex-rs/core/src/context/available_plugins_instructions.rs; codex-rs/utils/string/src/lib.rs |
-| `crates/ra-coding/src/hooks/engine/plugin_fingerprint.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/hooks/src/engine/plugin_fingerprint.rs |
-| `crates/ra-coding/src/hooks/engine/plugin_trust.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/hooks/src/engine/plugin_trust.rs |
+| `crates/ra-hooks/src/engine/plugin_fingerprint.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/hooks/src/engine/plugin_fingerprint.rs |
+| `crates/ra-hooks/src/engine/plugin_trust.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/hooks/src/engine/plugin_trust.rs |
 | `tests/it-protocol/tests/threads/product_hooks/plugin_reconcile.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/app-server/tests/suite/v2/plugin_reconcile.rs; codex-rs/app-server/tests/suite/v2/plugin_list.rs |
 | `crates/ra-coding/src/plugins/installed_bundle_sync.rs` | openai/codex | e58bf8f5233b51e7cd1679d947e3028c1ed91b06 | codex-rs/core-plugins/src/remote/remote_installed_plugin_sync.rs; codex-rs/core-plugins/src/remote/plugin_capabilities.rs; codex-rs/app-server/src/effective_plugin_change.rs |
 | `crates/ra-coding/src/plugins/services.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/app-server/src/plugin_config_reload.rs; codex-rs/app-server/src/effective_plugin_change.rs; codex-rs/app-server/src/request_processors/plugins/local.rs; codex-rs/core/src/plugins/injection.rs |
@@ -1185,7 +1189,7 @@ existing upstream attribution and licensing.
 | `tests/it-protocol/tests/threads/coding_tools/spawned_rollouts.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core/tests/suite/subagent_notifications.rs (spawned thread start and stop hooks); codex-rs/app-server/tests/suite/v2/thread_list.rs (default source filter) |
 | `tests/it-protocol/tests/threads/product_models/multi_agent.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/app-server/tests/suite/v2/thread_fork_multi_agent_tests.rs (loaded and unloaded source); codex-rs/core/src/session/tests.rs (unresolved and legacy versions, role selection and suppression); codex-rs/core/src/tools/spec_plan_tests.rs (multi_agent_v2_can_disable_wait_agent, multi_agent_v2_can_use_configured_tool_namespace); codex-rs/app-server/tests/suite/v2/multi_agent_v2_developer_instructions.rs (child developer override and inheritance) |
 | `tests/it-runtime/tests/rollout_recording.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core/src/session/tests.rs::hook_transcript_path_does_not_persist_non_local_thread_store; hook_transcript_path_materializes_lazy_local_thread |
-| `tests/it-coding/tests/hook_output_spill.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/output_spill_tests.rs (four spill cases, adapted to public test API and opaque session IDs) |
+| `tests/it-hooks/tests/output_spill.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/hooks/src/output_spill_tests.rs (four spill cases, adapted to public test API and opaque session IDs) |
 | `tests/it-config/tests/hook_config_layers.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core/src/config/config_loader_tests.rs (six hook layer and requirement cases; project folder `.rusty-agent`) |
 | `crates/ra-protocol/src/server/thread_history.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core/src/context/contextual_user_message.rs; codex-rs/app-server-protocol/src/protocol/thread_history.rs |
 | `tests/it-protocol/tests/items.rs` | openai/codex | 815ef9bbc47bef3bde9cfceaaaf3ef74bb43d052 | codex-rs/core/src/context/contextual_user_message_tests.rs; codex-rs/core/src/event_mapping_tests.rs |

@@ -1,0 +1,26 @@
+[package]
+name = "it-hooks"
+description = "Integration tests for configured hook discovery, matching and execution."
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+ra-paths = { path = "../../crates/ra-paths" }
+
+[dev-dependencies]
+ra-config = { path = "../../crates/ra-config" }
+ra-core = { path = "../../crates/ra-core" }
+ra-hooks = { path = "../../crates/ra-hooks", features = ["test-api"] }
+ra-plugin = { path = "../../crates/ra-plugin" }
+anyhow = "1"
+async-channel = "2"
+futures = "0.3"
+pretty_assertions = "1"
+serde_json = "1"
+tempfile = "3"
+toml = "0.9.5"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "io-util", "sync"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"

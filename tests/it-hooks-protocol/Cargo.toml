@@ -1,0 +1,13 @@
+[package]
+name = "it-hooks-protocol"
+description = "Integration tests for the shared hook run records."
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dev-dependencies]
+ra-core = { path = "../../crates/ra-core" }
+ra-hooks-protocol = { path = "../../crates/ra-hooks-protocol" }
+ra-paths = { path = "../../crates/ra-paths" }
+pretty_assertions = "1"
+serde_json = "1"

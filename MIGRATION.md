@@ -37,6 +37,23 @@ name product types rather than re-exports:
 `ra_skills::collect_explicit_skill_mentions` takes `SkillSelectionInput` views; the
 `ra_coding::skills` function keeps its `&[UserInput]` signature.
 
+### The hook engine moves to `ra-hooks`
+
+Configured hook discovery, trust, matchers, command and MCP handler execution and output parsing
+moved from `ra_coding::hooks` into the new `ra-hooks` crate. Every existing `ra_coding::hooks`
+path, including the `matcher`, `output_parser`, `timing` and `trust` modules and the `test-api`
+facade, re-exports the same type, so no code needs to change. The product bridge
+(`ProductHookRuntime`, `ProductHookSession` and the related types) stays in `ra_coding::hooks`.
+
+The hook run records `HookRunSummary`, `HookStartedEvent`, `HookCompletedEvent`,
+`HookOutputEntry`, `HookOutputEntryKind`, `HookRunStatus`, `HookSource`, `HookScope`,
+`HookHandlerType`, `HookExecutionMode` and `HookTrustStatus` moved from `ra-protocol` into the
+new `ra-hooks-protocol` crate, which depends only on `ra-core` and `ra-paths`.
+`ra_protocol::server::protocol` and `ra_hooks::protocol` re-export the same types, so
+`ra-protocol` does not depend on the hook engine.
+`ra_protocol::server::protocol::HookPromptFragment` stays in `ra-protocol` and remains a
+different type from `ra_hooks::HookPromptFragment`, as before.
+
 ### Hook event names in management responses
 
 The `eventName` values in `plugin/read` and `hooks/list` now use Codex v2 spellings such as

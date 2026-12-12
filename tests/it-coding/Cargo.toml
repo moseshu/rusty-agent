@@ -11,6 +11,8 @@ path = "src/lib.rs"
 [dev-dependencies]
 ra-plugin = { path = "../../crates/ra-plugin" }
 ra-skills = { path = "../../crates/ra-skills" }
+ra-hooks = { path = "../../crates/ra-hooks", features = ["test-api"] }
+ra-hooks-protocol = { path = "../../crates/ra-hooks-protocol" }
 dirs = "6"
 indexmap = { version = "2", features = ["serde"] }
 ra-filesystem = { path = "../../crates/ra-filesystem" }

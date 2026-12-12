@@ -30,6 +30,8 @@ members = [
     "it-file-watcher",
     "it-plugin",
     "it-skills",
+    "it-hooks",
+    "it-hooks-protocol",
     "it-executor-protocol",
     "it-http",
     "it-aws-auth",

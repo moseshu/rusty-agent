@@ -5281,6 +5281,7 @@ dependencies = [
  "ra-executor",
  "ra-file-watcher",
  "ra-filesystem",
+ "ra-hooks",
  "ra-http",
  "ra-keyring-store",
  "ra-login",
@@ -5539,6 +5540,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "ra-hooks"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "chrono",
+ "futures",
+ "ra-config",
+ "ra-core",
+ "ra-exec",
+ "ra-hooks-protocol",
+ "ra-paths",
+ "ra-plugin",
+ "regex",
+ "schemars 0.8.22",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "toml 0.9.12+spec-1.1.0",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "ra-hooks-protocol"
+version = "0.3.0"
+dependencies = [
+ "ra-core",
+ "ra-paths",
+ "schemars 0.8.22",
+ "serde",
+]
+
+[[package]]
 name = "ra-http"
 version = "0.3.0"
 dependencies = [
@@ -5771,6 +5808,7 @@ dependencies = [
  "ra-config",
  "ra-core",
  "ra-executor-protocol",
+ "ra-hooks-protocol",
  "ra-paths",
  "ra-plugin",
  "ra-runtime",

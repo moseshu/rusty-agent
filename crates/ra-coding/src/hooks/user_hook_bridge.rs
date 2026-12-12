@@ -43,17 +43,17 @@ use ra_runtime::thread::{ThreadEvent, ThreadNotice};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use super::events::compact::{PostCompactRequest, PreCompactRequest};
-use super::events::interrupt::InterruptRequest;
-use super::events::permission_request::{PermissionRequestDecision, PermissionRequestRequest};
-use super::events::post_tool_use::PostToolUseRequest;
-use super::events::pre_tool_use::PreToolUseRequest;
-use super::events::session_end::SessionEndRequest;
-use super::events::session_start::{SessionStartRequest, StartHookTarget};
-use super::events::stop::{StopHookTarget, StopRequest};
-use super::events::user_prompt_submit::UserPromptSubmitRequest;
-use super::types::{HookEventAfterAgent, HookPayload, HookResult};
-use super::{Hooks, HooksConfig};
+use ra_hooks::InterruptRequest;
+use ra_hooks::PostToolUseRequest;
+use ra_hooks::PreToolUseRequest;
+use ra_hooks::SessionEndRequest;
+use ra_hooks::UserPromptSubmitRequest;
+use ra_hooks::{HookEventAfterAgent, HookPayload, HookResult};
+use ra_hooks::{Hooks, HooksConfig};
+use ra_hooks::{PermissionRequestDecision, PermissionRequestRequest};
+use ra_hooks::{PostCompactRequest, PreCompactRequest};
+use ra_hooks::{SessionStartRequest, StartHookTarget};
+use ra_hooks::{StopHookTarget, StopRequest};
 
 /// Session identity and fallback request values for hosts without runtime metadata.
 #[derive(Debug, Clone)]
@@ -288,7 +288,7 @@ impl ProductHookRuntime {
     pub fn new(
         config: HooksConfig,
         session: ProductHookSession,
-        mcp_executor: Arc<dyn super::HookMcpExecutor>,
+        mcp_executor: Arc<dyn ra_hooks::HookMcpExecutor>,
     ) -> anyhow::Result<Arc<Self>> {
         Self::with_role(config, session, mcp_executor, HookThreadRole::Root)
     }
@@ -297,7 +297,7 @@ impl ProductHookRuntime {
     pub(crate) fn with_role(
         config: HooksConfig,
         session: ProductHookSession,
-        mcp_executor: Arc<dyn super::HookMcpExecutor>,
+        mcp_executor: Arc<dyn ra_hooks::HookMcpExecutor>,
         role: HookThreadRole,
     ) -> anyhow::Result<Arc<Self>> {
         let (hooks, receiver) =
@@ -424,7 +424,7 @@ impl ProductHookRuntime {
         self: &Arc<Self>,
         session: ProductHookSession,
         identity: ChildHookIdentity,
-        mcp_executor: Arc<dyn super::HookMcpExecutor>,
+        mcp_executor: Arc<dyn ra_hooks::HookMcpExecutor>,
     ) -> anyhow::Result<Arc<Self>> {
         let config = self
             .config
@@ -474,10 +474,10 @@ impl ProductHookRuntime {
     }
 
     /// Codex's `thread_spawn_subagent_hook_context`: present only for a spawned agent's thread.
-    fn subagent(&self) -> Option<super::events::common::SubagentHookContext> {
+    fn subagent(&self) -> Option<ra_hooks::SubagentHookContext> {
         match &self.role {
             HookThreadRole::Root => None,
-            HookThreadRole::Child(child) => Some(super::events::common::SubagentHookContext {
+            HookThreadRole::Child(child) => Some(ra_hooks::SubagentHookContext {
                 agent_id: self.session.session_id.to_string(),
                 agent_type: child.agent_type.clone(),
             }),
@@ -803,7 +803,7 @@ impl ProductHookRuntime {
                 cwd: self.session.cwd.clone(),
                 client: None,
                 triggered_at: chrono::Utc::now(),
-                hook_event: super::HookEvent::AfterAgent {
+                hook_event: ra_hooks::HookEvent::AfterAgent {
                     event: HookEventAfterAgent {
                         thread_id: self.session.session_id.clone(),
                         turn_id: turn_id.to_owned(),
