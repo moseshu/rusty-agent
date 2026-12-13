@@ -64,6 +64,8 @@ ra-session = { path = "crates/ra-session", version = "0.3.0" }
 ra-exec = { path = "crates/ra-exec", version = "0.3.0" }
 ra-sandbox = { path = "crates/ra-sandbox", version = "0.3.0" }
 ra-mcp = { path = "crates/ra-mcp", version = "0.3.0" }
+ra-mcp-runtime = { path = "crates/ra-mcp-runtime", version = "0.3.0" }
+ra-mcp-protocol = { path = "crates/ra-mcp-protocol", version = "0.3.0" }
 ra-protocol = { path = "crates/ra-protocol", version = "0.3.0" }
 ra-eval = { path = "crates/ra-eval", version = "0.3.0" }
 ra-patch = { path = "crates/ra-patch", version = "0.3.0" }

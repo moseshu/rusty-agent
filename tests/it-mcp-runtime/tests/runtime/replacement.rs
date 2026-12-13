@@ -8,7 +8,7 @@ fn identified(probe: &Arc<Probe>, identity: &str) -> McpServerConfig {
     McpServerConfig::new(probe.clone()).with_connection_identity(identity)
 }
 
-async fn wait_connected(runtime: &CodingMcpRuntime, name: &str) {
+async fn wait_connected(runtime: &McpRuntime, name: &str) {
     for _ in 0..200 {
         if runtime.get_mcp_status().iter().any(|status| {
             status.name() == name && status.runtime_status() == Some(Status::Connected)
@@ -24,7 +24,7 @@ async fn wait_connected(runtime: &CodingMcpRuntime, name: &str) {
 async fn unchanged_identity_keeps_the_live_connection_and_takes_the_new_filter() {
     let docs = Probe::new("docs");
     let runtime =
-        CodingMcpRuntime::new(vec![identified(&docs, "a")], McpDiscoveryOptions::new()).unwrap();
+        McpRuntime::new(vec![identified(&docs, "a")], McpDiscoveryOptions::new()).unwrap();
     runtime.connect_all().await.unwrap();
     let client = docs.current_client().unwrap();
 
@@ -50,7 +50,7 @@ async fn unchanged_identity_keeps_the_live_connection_and_takes_the_new_filter()
 async fn changed_identity_and_removal_release_the_previous_entries() {
     let docs = Probe::new("docs");
     let gone = Probe::new("gone");
-    let runtime = CodingMcpRuntime::new(
+    let runtime = McpRuntime::new(
         vec![identified(&docs, "a"), identified(&gone, "a")],
         McpDiscoveryOptions::new(),
     )
@@ -79,7 +79,7 @@ async fn changed_identity_and_removal_release_the_previous_entries() {
 #[tokio::test]
 async fn new_servers_wait_for_host_startup() {
     let docs = Probe::new("docs");
-    let runtime = CodingMcpRuntime::new(Vec::new(), McpDiscoveryOptions::new()).unwrap();
+    let runtime = McpRuntime::new(Vec::new(), McpDiscoveryOptions::new()).unwrap();
 
     let statuses = runtime
         .replace_mcp_servers(vec![identified(&docs, "a")])
@@ -98,7 +98,7 @@ async fn new_servers_wait_for_host_startup() {
 async fn configuration_disable_releases_and_reenable_starts_a_fresh_entry() {
     let docs = Probe::new("docs");
     let runtime =
-        CodingMcpRuntime::new(vec![identified(&docs, "a")], McpDiscoveryOptions::new()).unwrap();
+        McpRuntime::new(vec![identified(&docs, "a")], McpDiscoveryOptions::new()).unwrap();
     runtime.connect_all().await.unwrap();
     let old = docs.current_client().unwrap();
 
@@ -123,7 +123,7 @@ async fn configuration_disable_releases_and_reenable_starts_a_fresh_entry() {
 async fn runtime_toggle_survives_an_unchanged_refresh() {
     let docs = Probe::new("docs");
     let runtime =
-        CodingMcpRuntime::new(vec![identified(&docs, "a")], McpDiscoveryOptions::new()).unwrap();
+        McpRuntime::new(vec![identified(&docs, "a")], McpDiscoveryOptions::new()).unwrap();
     runtime.connect_all().await.unwrap();
     runtime.toggle_mcp_server("docs", false).await.unwrap();
 
@@ -158,7 +158,7 @@ async fn registrations_without_identity_are_always_replaced() {
 async fn one_failing_replacement_does_not_affect_retained_servers() {
     let good = Probe::new("good");
     let runtime =
-        CodingMcpRuntime::new(vec![identified(&good, "a")], McpDiscoveryOptions::new()).unwrap();
+        McpRuntime::new(vec![identified(&good, "a")], McpDiscoveryOptions::new()).unwrap();
     runtime.connect_all().await.unwrap();
     let bad = Probe::new("bad");
     bad.failures.store(1, Ordering::SeqCst);
@@ -185,7 +185,7 @@ async fn one_failing_replacement_does_not_affect_retained_servers() {
 async fn replacement_rejects_duplicate_names_before_changing_the_registry() {
     let docs = Probe::new("docs");
     let runtime =
-        CodingMcpRuntime::new(vec![identified(&docs, "a")], McpDiscoveryOptions::new()).unwrap();
+        McpRuntime::new(vec![identified(&docs, "a")], McpDiscoveryOptions::new()).unwrap();
     runtime.connect_all().await.unwrap();
 
     let error = runtime
@@ -206,8 +206,7 @@ async fn replacement_rejects_duplicate_names_before_changing_the_registry() {
 async fn concurrent_replacements_leave_one_set_and_release_the_rest() {
     let original = Probe::new("docs");
     let runtime =
-        CodingMcpRuntime::new(vec![identified(&original, "a")], McpDiscoveryOptions::new())
-            .unwrap();
+        McpRuntime::new(vec![identified(&original, "a")], McpDiscoveryOptions::new()).unwrap();
     runtime.connect_all().await.unwrap();
     let first = Probe::new("docs");
     let second = Probe::new("docs");
@@ -238,8 +237,7 @@ async fn refresh_retries_failed_startup_and_replaces_closed_connections() {
         docs.failures
             .store(usize::from(initial_failure), Ordering::SeqCst);
         let runtime =
-            CodingMcpRuntime::new(vec![identified(&docs, "a")], McpDiscoveryOptions::new())
-                .unwrap();
+            McpRuntime::new(vec![identified(&docs, "a")], McpDiscoveryOptions::new()).unwrap();
         runtime.connect_all().await.unwrap();
         if !initial_failure {
             docs.current_client().unwrap().cleanup().await.unwrap();
@@ -261,8 +259,7 @@ async fn refresh_preserves_active_startup_but_replaces_a_changed_startup_deadlin
         let docs = Probe::new("docs");
         docs.block_connect.store(true, Ordering::SeqCst);
         let runtime =
-            CodingMcpRuntime::new(vec![identified(&docs, "a")], McpDiscoveryOptions::new())
-                .unwrap();
+            McpRuntime::new(vec![identified(&docs, "a")], McpDiscoveryOptions::new()).unwrap();
         runtime.start_background();
         docs.started.notified().await;
         let replacement = Probe::new("docs");
@@ -291,7 +288,7 @@ async fn refresh_preserves_active_startup_but_replaces_a_changed_startup_deadlin
 async fn refresh_keeps_failed_cleanup_owned_and_does_not_open_a_second_connection() {
     let docs = Probe::new("docs");
     let runtime =
-        CodingMcpRuntime::new(vec![identified(&docs, "a")], McpDiscoveryOptions::new()).unwrap();
+        McpRuntime::new(vec![identified(&docs, "a")], McpDiscoveryOptions::new()).unwrap();
     runtime.connect_all().await.unwrap();
     docs.fail_cleanup.store(true, Ordering::SeqCst);
     runtime.reconnect_mcp_server(None, false).await.unwrap();
@@ -314,7 +311,7 @@ async fn pending_bindings_capture_approval_before_and_after_refresh() {
     let docs = Probe::new("docs");
     docs.block_connect.store(true, Ordering::SeqCst);
     let old_options = McpClientOptions::default().with_require_approval(false);
-    let runtime = CodingMcpRuntime::new(
+    let runtime = McpRuntime::new(
         vec![
             identified(&docs, "a")
                 .with_cached_catalog(super::fixtures::seed("docs", old_options.clone()))
@@ -373,7 +370,7 @@ async fn pending_bindings_capture_approval_before_and_after_refresh() {
 #[tokio::test]
 async fn not_started_refresh_takes_the_new_startup_deadline() {
     let old = Probe::new("docs");
-    let runtime = CodingMcpRuntime::new(
+    let runtime = McpRuntime::new(
         vec![
             identified(&old, "a").with_lifecycle_options(
                 McpServerManagerOptions::default()

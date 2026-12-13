@@ -54,6 +54,21 @@ new `ra-hooks-protocol` crate, which depends only on `ra-core` and `ra-paths`.
 `ra_protocol::server::protocol::HookPromptFragment` stays in `ra-protocol` and remains a
 different type from `ra_hooks::HookPromptFragment`, as before.
 
+### The MCP connection runtime and OAuth can be used without the coding product
+
+Hosts can use `ra_mcp_runtime::McpRegistrationContext` to build registrations from resolved
+configuration and `McpRuntime` to own connections, discover inventory and resolve MCP tools. `ra_coding::mcp::CodingMcpRuntime` retains its constructor, methods,
+and app-server status subscription. The existing `ra_coding::mcp` paths for
+`McpServerConfig` and `McpRuntimeServer` re-export the runtime types. Inventory and authentication
+records live in `ra-mcp-protocol` and keep their app-server and OAuth re-exports.
+
+`ra_mcp::oauth` provides login and credential storage behind the existing `oauth` feature.
+It uses the shared executor HTTP client interface so that local and executor-routed OAuth
+retain the same transport behavior. Hosts can start interactive login using `McpOAuthLogin` and
+select stored credentials for connections using `OAuthConnectionPolicy`. Existing `ra_coding::mcp::oauth` paths remain
+available, including the product's login targets and app-server authentication status
+conversion. OAuth credential-lock diagnostics now use `ra_mcp::oauth` tracing targets.
+
 ### Hook event names in management responses
 
 The `eventName` values in `plugin/read` and `hooks/list` now use Codex v2 spellings such as

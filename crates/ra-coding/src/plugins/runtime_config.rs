@@ -322,11 +322,11 @@ pub(crate) fn runtime_mcp_servers(
     remote_mcp: Option<&ra_executor::EnvironmentManager>,
 ) -> crate::mcp::RuntimeMcpPlan {
     let keyring_backend_kind = auth_keyring_backend_kind(config);
-    let oauth = crate::mcp::oauth::OAuthConnectionPolicy {
-        home: config.home.to_path_buf(),
-        store_mode: config.mcp_oauth_credentials_store_mode,
+    let oauth = ra_mcp_runtime::OAuthConnectionPolicy::new(
+        config.home.to_path_buf(),
+        config.mcp_oauth_credentials_store_mode,
         keyring_backend_kind,
-        refresh_mode: if config
+        if config
             .features
             .enabled(Feature::McpOAuthRefreshCoordination)
         {
@@ -334,7 +334,7 @@ pub(crate) fn runtime_mcp_servers(
         } else {
             crate::mcp::oauth::McpOAuthRefreshMode::Legacy
         },
-    };
+    );
     let mut plan = crate::mcp::product_mcp_servers_with_owner(
         catalog,
         config.cwd.as_path(),

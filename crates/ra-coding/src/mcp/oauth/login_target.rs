@@ -38,14 +38,9 @@ use tracing::warn;
 use super::McpOAuthClientRegistration;
 use super::OAuthDiscoveryTimeout;
 use super::StreamableHttpRedirectMode;
-use super::login::OAuthCallbackSettings;
-use super::login::OAuthHttpContext;
-use super::login::OAuthLoginRequest;
-use super::login::OAuthLoginStore;
-use super::login::start_oauth_login;
-use super::login_support::discover_supported_scopes_with_helper;
-use super::login_support::resolve_oauth_callback;
-use super::login_support::resolve_oauth_scopes;
+use ra_mcp::oauth::resolve_oauth_callback;
+use ra_mcp::oauth::resolve_oauth_scopes;
+use ra_mcp::oauth::{McpOAuthLoginSupport, oauth_login_support_with_helper};
 
 /// Invalidates the MCP runtimes that use stored credentials after a successful login.
 pub(crate) type OAuthLoginInvalidation = Arc<dyn Fn() + Send + Sync>;
@@ -71,7 +66,9 @@ impl OAuthLoginSettings {
 
 /// One registered server's login inputs.
 pub(crate) struct OAuthLoginTarget {
-    store: OAuthLoginStore,
+    home: std::path::PathBuf,
+    store_mode: OAuthCredentialsStoreMode,
+    keyring_backend_kind: AuthKeyringBackendKind,
     name: String,
     config: McpServerConfig,
     http_client: std::result::Result<Arc<dyn HttpClient>, String>,
@@ -98,11 +95,9 @@ impl OAuthLoginTarget {
         helper_params: Option<McpHttpParams>,
     ) -> Self {
         Self {
-            store: OAuthLoginStore {
-                home: home.to_path_buf(),
-                store_mode,
-                keyring_backend_kind,
-            },
+            home: home.to_path_buf(),
+            store_mode,
+            keyring_backend_kind,
             name: name.to_owned(),
             config,
             http_client,
@@ -162,7 +157,7 @@ impl OAuthLoginTarget {
         };
 
         let discovered_scopes = if params.scopes().is_none() && server.scopes.is_none() {
-            discover_supported_scopes_with_helper(
+            match oauth_login_support_with_helper(
                 &server.transport,
                 Arc::clone(&http_client),
                 OAuthDiscoveryTimeout::Requested,
@@ -170,6 +165,10 @@ impl OAuthLoginTarget {
                 helper_exchange.clone(),
             )
             .await
+            {
+                McpOAuthLoginSupport::Supported(config) => config.discovered_scopes,
+                McpOAuthLoginSupport::Unsupported | McpOAuthLoginSupport::Unknown(_) => None,
+            }
         } else {
             None
         };
@@ -192,30 +191,26 @@ impl OAuthLoginTarget {
                 ))
             })?;
 
-        let handle = start_oauth_login(
-            &self.store,
-            oauth_credential_name.as_ref(),
-            url,
-            OAuthHttpContext {
-                http_headers: http_headers.clone(),
-                env_http_headers: env_http_headers.clone(),
-                http_client,
-                redirect_mode: self.redirect_mode,
-                helper_exchange,
-            },
-            OAuthLoginRequest {
-                scopes: &resolved_scopes.scopes,
-                oauth_config: server.oauth.as_ref(),
-                client_registration,
-                oauth_resource: server.oauth_resource.as_deref(),
-            },
-            OAuthCallbackSettings {
-                callback_port: server.oauth_callback_port(self.settings.callback_port),
-                callback_url: callback_url.as_deref(),
-                global_callback_url,
-            },
-            params.timeout_secs(),
+        let handle = ra_mcp::oauth::McpOAuthLogin::new(
+            self.home.clone(),
+            self.store_mode,
+            self.keyring_backend_kind,
+            http_client,
+            &resolved_scopes.scopes,
         )
+        .with_headers(http_headers.clone(), env_http_headers.clone())
+        .with_http_policy(self.redirect_mode, helper_exchange)
+        .with_client(
+            server.oauth.as_ref(),
+            client_registration,
+            server.oauth_resource.as_deref(),
+        )
+        .with_callback(
+            server.oauth_callback_port(self.settings.callback_port),
+            callback_url.as_deref(),
+            global_callback_url,
+        )
+        .start(oauth_credential_name.as_ref(), url, params.timeout_secs())
         .await
         .map_err(|err| {
             JsonRpcErrorObject::internal_error(format!(

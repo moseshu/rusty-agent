@@ -28,6 +28,7 @@
 mod callback_input;
 
 use std::collections::HashMap;
+#[cfg(feature = "test-api")]
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -35,6 +36,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::client::http::McpHttpOAuthExchange;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
@@ -43,7 +45,6 @@ use ra_config::AuthKeyringBackendKind;
 use ra_config::McpServerOAuthConfig;
 use ra_config::OAuthCredentialsStoreMode;
 use ra_executor::HttpClient;
-use ra_mcp::client::http::McpHttpOAuthExchange;
 use rmcp::transport::AuthorizationManager;
 use rmcp::transport::AuthorizationSession;
 use rmcp::transport::auth::AuthorizationMetadata;
@@ -84,37 +85,166 @@ const DEFAULT_OAUTH_TIMEOUT_SECS: i64 = 300;
 
 /// Where a login's credentials are stored.
 #[derive(Debug, Clone)]
-pub(crate) struct OAuthLoginStore {
-    pub(crate) home: PathBuf,
-    pub(crate) store_mode: OAuthCredentialsStoreMode,
-    pub(crate) keyring_backend_kind: AuthKeyringBackendKind,
+pub(super) struct OAuthLoginStore {
+    pub(super) home: PathBuf,
+    pub(super) store_mode: OAuthCredentialsStoreMode,
+    pub(super) keyring_backend_kind: AuthKeyringBackendKind,
 }
 
 /// The HTTP route and resource headers used for discovery, registration and token requests.
-pub(crate) struct OAuthHttpContext {
-    pub(crate) http_headers: Option<HashMap<String, String>>,
-    pub(crate) env_http_headers: Option<HashMap<String, String>>,
-    pub(crate) http_client: Arc<dyn HttpClient>,
-    pub(crate) redirect_mode: StreamableHttpRedirectMode,
+pub(super) struct OAuthHttpContext {
+    pub(super) http_headers: Option<HashMap<String, String>>,
+    pub(super) env_http_headers: Option<HashMap<String, String>>,
+    pub(super) http_client: Arc<dyn HttpClient>,
+    pub(super) redirect_mode: StreamableHttpRedirectMode,
     /// Sends same-origin requests through the server's headers helper.
-    pub(crate) helper_exchange: Option<McpHttpOAuthExchange>,
+    pub(super) helper_exchange: Option<McpHttpOAuthExchange>,
 }
 
 /// The callback listener settings of one login.
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct OAuthCallbackSettings<'a> {
-    pub(crate) callback_port: Option<u16>,
-    pub(crate) callback_url: Option<&'a str>,
-    pub(crate) global_callback_url: Option<&'a str>,
+pub(super) struct OAuthCallbackSettings<'a> {
+    pub(super) callback_port: Option<u16>,
+    pub(super) callback_url: Option<&'a str>,
+    pub(super) global_callback_url: Option<&'a str>,
 }
 
 /// What the authorization request asks for.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct OAuthLoginRequest<'a> {
-    pub(crate) scopes: &'a [String],
-    pub(crate) oauth_config: Option<&'a McpServerOAuthConfig>,
-    pub(crate) client_registration: McpOAuthClientRegistration,
-    pub(crate) oauth_resource: Option<&'a str>,
+pub(super) struct OAuthLoginRequest<'a> {
+    pub(super) scopes: &'a [String],
+    pub(super) oauth_config: Option<&'a McpServerOAuthConfig>,
+    pub(super) client_registration: McpOAuthClientRegistration,
+    pub(super) oauth_resource: Option<&'a str>,
+}
+
+/// Starts interactive login through a host-selected HTTP route and callback.
+pub struct McpOAuthLogin<'a> {
+    store: OAuthLoginStore,
+    http: OAuthHttpContext,
+    request: OAuthLoginRequest<'a>,
+    callbacks: OAuthCallbackSettings<'a>,
+}
+
+impl<'a> McpOAuthLogin<'a> {
+    /// Sets the credential store, HTTP route, and requested scopes.
+    #[must_use]
+    pub fn new(
+        home: PathBuf,
+        store_mode: OAuthCredentialsStoreMode,
+        keyring_backend_kind: AuthKeyringBackendKind,
+        http_client: Arc<dyn HttpClient>,
+        scopes: &'a [String],
+    ) -> Self {
+        Self {
+            store: OAuthLoginStore {
+                home,
+                store_mode,
+                keyring_backend_kind,
+            },
+            http: OAuthHttpContext {
+                http_headers: None,
+                env_http_headers: None,
+                http_client,
+                redirect_mode: StreamableHttpRedirectMode::Legacy,
+                helper_exchange: None,
+            },
+            request: OAuthLoginRequest {
+                scopes,
+                oauth_config: None,
+                client_registration: McpOAuthClientRegistration::Auto,
+                oauth_resource: None,
+            },
+            callbacks: OAuthCallbackSettings::default(),
+        }
+    }
+
+    /// Adds the resource's configured headers and environment-backed header names.
+    #[must_use]
+    pub fn with_headers(
+        mut self,
+        http_headers: Option<HashMap<String, String>>,
+        env_http_headers: Option<HashMap<String, String>>,
+    ) -> Self {
+        self.http.http_headers = http_headers;
+        self.http.env_http_headers = env_http_headers;
+        self
+    }
+
+    /// Selects the redirect policy and the optional same-origin headers helper.
+    #[must_use]
+    pub fn with_http_policy(
+        mut self,
+        redirect_mode: StreamableHttpRedirectMode,
+        helper_exchange: Option<McpHttpOAuthExchange>,
+    ) -> Self {
+        self.http.redirect_mode = redirect_mode;
+        self.http.helper_exchange = helper_exchange;
+        self
+    }
+
+    /// Configures client registration and the requested resource identifier.
+    #[must_use]
+    pub const fn with_client(
+        mut self,
+        oauth_config: Option<&'a McpServerOAuthConfig>,
+        client_registration: McpOAuthClientRegistration,
+        oauth_resource: Option<&'a str>,
+    ) -> Self {
+        self.request.oauth_config = oauth_config;
+        self.request.client_registration = client_registration;
+        self.request.oauth_resource = oauth_resource;
+        self
+    }
+
+    /// Sets callback port and URL overrides for the listener.
+    #[must_use]
+    pub const fn with_callback(
+        mut self,
+        callback_port: Option<u16>,
+        callback_url: Option<&'a str>,
+        global_callback_url: Option<&'a str>,
+    ) -> Self {
+        self.callbacks = OAuthCallbackSettings {
+            callback_port,
+            callback_url,
+            global_callback_url,
+        };
+        self
+    }
+
+    /// Returns the URL for the host to present and a handle for login completion.
+    pub async fn start(
+        self,
+        server_name: &str,
+        server_url: &str,
+        timeout_secs: Option<i64>,
+    ) -> Result<OauthLoginHandle> {
+        start_oauth_login(
+            &self.store,
+            server_name,
+            server_url,
+            self.http,
+            self.request,
+            self.callbacks,
+            timeout_secs,
+        )
+        .await
+    }
+
+    /// Opens the browser and waits until the login credentials are saved.
+    pub async fn launch(self, server_name: &str, server_url: &str) -> Result<()> {
+        perform_oauth_login_with_browser_output(
+            &self.store,
+            server_name,
+            server_url,
+            self.http,
+            self.request,
+            self.callbacks,
+            /*emit_browser_url*/ false,
+        )
+        .await
+    }
 }
 
 struct CallbackServerGuard {
@@ -278,7 +408,7 @@ pub async fn perform_oauth_login_silent(
     .await
 }
 
-pub(super) async fn perform_oauth_login_with_browser_output(
+async fn perform_oauth_login_with_browser_output(
     store: &OAuthLoginStore,
     server_name: &str,
     server_url: &str,
@@ -364,7 +494,7 @@ pub async fn perform_oauth_login_return_url(
 }
 
 /// The product's return-URL login, which may route requests through a headers helper.
-pub(crate) async fn start_oauth_login(
+async fn start_oauth_login(
     store: &OAuthLoginStore,
     server_name: &str,
     server_url: &str,
@@ -550,13 +680,14 @@ impl OauthLoginHandle {
     }
 }
 
-pub(crate) struct OauthLoginFlow {
+struct OauthLoginFlow {
     auth_url: String,
     redirect_uri: String,
     oauth_state: OAuthState,
     authorization_server_issuer: Option<String>,
     rx: oneshot::Receiver<CallbackResult>,
     guard: CallbackServerGuard,
+    #[cfg(feature = "test-api")]
     callback_closed: tokio_util::sync::CancellationToken,
     server_name: String,
     server_url: String,
@@ -809,6 +940,7 @@ impl OauthLoginFlow {
             authorization_server_issuer,
             rx,
             guard,
+            #[cfg(feature = "test-api")]
             callback_closed,
             server_name: server_name.to_string(),
             server_url: server_url.to_string(),
@@ -818,20 +950,17 @@ impl OauthLoginFlow {
         })
     }
 
-    pub(crate) fn authorization_url(&self) -> String {
+    fn authorization_url(&self) -> String {
         self.auth_url.clone()
     }
 
     /// Resolves once the callback listener has stopped.
-    #[cfg_attr(
-        not(feature = "test-api"),
-        expect(dead_code, reason = "Observed by the test API only.")
-    )]
-    pub(crate) fn callback_closed(&self) -> impl Future<Output = ()> + Send + 'static {
+    #[cfg(feature = "test-api")]
+    fn callback_closed(&self) -> impl Future<Output = ()> + Send + 'static {
         self.callback_closed.clone().cancelled_owned()
     }
 
-    pub(crate) async fn finish(self, emit_browser_url: bool) -> Result<()> {
+    async fn finish(self, emit_browser_url: bool) -> Result<()> {
         let store = self.store.clone();
         let stored = self.complete(emit_browser_url).await?;
         save_oauth_tokens(

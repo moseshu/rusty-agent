@@ -21,7 +21,7 @@ use http::header::AUTHORIZATION;
 use ra_config::AuthKeyringBackendKind;
 use ra_config::OAuthCredentialsStoreMode;
 use ra_executor::HttpClient;
-use ra_protocol::server::protocol::McpAuthStatus;
+use ra_mcp_protocol::{McpAuthState, McpLoginRequirement};
 use rmcp::transport::AuthorizationManager;
 use rmcp::transport::auth::AuthError;
 
@@ -56,43 +56,6 @@ impl OAuthDiscoveryTimeout {
 pub struct StreamableHttpOAuthDiscovery {
     pub scopes_supported: Option<Vec<String>>,
     pub callback_mode: McpOAuthCallbackMode,
-}
-
-/// Why a logged-out server needs an interactive login.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(
-    missing_docs,
-    reason = "Variants keep the source's login requirements."
-)]
-pub enum McpLoginRequirement {
-    Login,
-    Reauthentication,
-}
-
-/// Authentication state of one MCP server before it is reported on the wire.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(
-    missing_docs,
-    reason = "Variants keep the source's authentication states."
-)]
-pub enum McpAuthState {
-    Unsupported,
-    Unknown,
-    LoggedOut(McpLoginRequirement),
-    BearerToken,
-    OAuth,
-}
-
-impl From<McpAuthState> for McpAuthStatus {
-    fn from(value: McpAuthState) -> Self {
-        match value {
-            McpAuthState::Unsupported => Self::Unsupported,
-            McpAuthState::Unknown => Self::Unknown,
-            McpAuthState::LoggedOut(_) => Self::NotLoggedIn,
-            McpAuthState::BearerToken => Self::BearerToken,
-            McpAuthState::OAuth => Self::OAuth,
-        }
-    }
 }
 
 enum AuthStatusCheck {
@@ -237,7 +200,8 @@ async fn auth_status_before_discovery_async(
     .await?
 }
 
-pub(super) async fn auth_status_from_credentials_async(
+/// Reads the OAuth state available from configured and stored credentials.
+pub async fn auth_status_from_credentials_async(
     home: &Path,
     server_name: &str,
     url: &str,
@@ -303,7 +267,7 @@ pub(super) async fn discover_streamable_http_oauth_with_helper(
     http_client: Arc<dyn HttpClient>,
     discovery_timeout: OAuthDiscoveryTimeout,
     redirect_mode: StreamableHttpRedirectMode,
-    helper_exchange: Option<ra_mcp::client::http::McpHttpOAuthExchange>,
+    helper_exchange: Option<crate::client::http::McpHttpOAuthExchange>,
 ) -> Result<Option<StreamableHttpOAuthDiscovery>> {
     let has_configured_headers = has_configured_headers(&http_headers, &env_http_headers);
     let default_headers = build_default_headers(http_headers, env_http_headers)?;
@@ -326,7 +290,7 @@ async fn discover_streamable_http_oauth_with_headers_and_http_client(
     discovery_timeout: OAuthDiscoveryTimeout,
     has_configured_headers: bool,
     redirect_mode: StreamableHttpRedirectMode,
-    helper_exchange: Option<ra_mcp::client::http::McpHttpOAuthExchange>,
+    helper_exchange: Option<crate::client::http::McpHttpOAuthExchange>,
 ) -> Result<Option<StreamableHttpOAuthDiscovery>> {
     let oauth_http_client = match discovery_timeout {
         OAuthDiscoveryTimeout::Requested => OAuthHttpClientAdapter::new_with_redirect_mode(

@@ -21,18 +21,13 @@ use tracing::warn;
 use super::McpOAuthClientRegistration;
 use super::OAuthDiscoveryTimeout;
 use super::StreamableHttpRedirectMode;
-use super::login::OAuthCallbackSettings;
-use super::login::OAuthHttpContext;
-use super::login::OAuthLoginRequest;
-use super::login::OAuthLoginStore;
-use super::login::perform_oauth_login_with_browser_output;
-use super::login_support::McpOAuthLoginSupport;
-use super::login_support::oauth_login_support_with_helper;
-use super::login_support::resolve_oauth_callback;
-use super::login_support::resolve_oauth_scopes;
-use super::login_support::should_retry_without_scopes;
 use super::login_target::OAuthLoginInvalidation;
 use crate::plugins::PluginRuntimeConfig;
+use ra_mcp::oauth::McpOAuthLoginSupport;
+use ra_mcp::oauth::oauth_login_support_with_helper;
+use ra_mcp::oauth::resolve_oauth_callback;
+use ra_mcp::oauth::resolve_oauth_scopes;
+use ra_mcp::oauth::should_retry_without_scopes;
 
 /// Starts a background login for every enabled, locally run server of an installed plugin that
 /// supports OAuth. Discovery runs before this returns; each login then runs on its own task,
@@ -68,7 +63,7 @@ pub(crate) async fn start_plugin_mcp_oauth_logins(
             );
             continue;
         }
-        let helper_exchange = match crate::mcp::product::config_login_helper_params(
+        let helper_exchange = match ra_mcp_runtime::config_login_helper_params(
             &server,
             config.cwd.as_path(),
             &config.http_client_factory,
@@ -106,11 +101,10 @@ pub(crate) async fn start_plugin_mcp_oauth_logins(
             oauth_config.discovered_scopes.clone(),
         );
 
-        let store = OAuthLoginStore {
-            home: config.home.to_path_buf(),
-            store_mode: config.mcp_oauth_credentials_store_mode,
-            keyring_backend_kind: crate::plugins::runtime_config::auth_keyring_backend_kind(config),
-        };
+        let home = config.home.to_path_buf();
+        let store_mode = config.mcp_oauth_credentials_store_mode;
+        let keyring_backend_kind =
+            crate::plugins::runtime_config::auth_keyring_backend_kind(config);
         let callback_port = server.oauth_callback_port(config.mcp_oauth_callback_port);
         let callback_url = match resolve_oauth_callback(
             &server,
@@ -134,7 +128,7 @@ pub(crate) async fn start_plugin_mcp_oauth_logins(
                 |scopes: Vec<String>,
                  http_headers: Option<HashMap<String, String>>,
                  env_http_headers: Option<HashMap<String, String>>| {
-                    let store = store.clone();
+                    let home = home.clone();
                     let oauth_credential_name = oauth_credential_name.clone();
                     let url = oauth_config.url.clone();
                     let http_client = Arc::clone(&http_client);
@@ -144,30 +138,26 @@ pub(crate) async fn start_plugin_mcp_oauth_logins(
                     let callback_url = callback_url.clone();
                     let global_callback_url = global_callback_url.clone();
                     async move {
-                        perform_oauth_login_with_browser_output(
-                            &store,
-                            &oauth_credential_name,
-                            &url,
-                            OAuthHttpContext {
-                                http_headers,
-                                env_http_headers,
-                                http_client,
-                                redirect_mode,
-                                helper_exchange,
-                            },
-                            OAuthLoginRequest {
-                                scopes: &scopes,
-                                oauth_config: oauth.as_ref(),
-                                client_registration: McpOAuthClientRegistration::Auto,
-                                oauth_resource: oauth_resource.as_deref(),
-                            },
-                            OAuthCallbackSettings {
-                                callback_port,
-                                callback_url: callback_url.as_deref(),
-                                global_callback_url: global_callback_url.as_deref(),
-                            },
-                            /*emit_browser_url*/ false,
+                        ra_mcp::oauth::McpOAuthLogin::new(
+                            home,
+                            store_mode,
+                            keyring_backend_kind,
+                            http_client,
+                            &scopes,
                         )
+                        .with_headers(http_headers, env_http_headers)
+                        .with_http_policy(redirect_mode, helper_exchange)
+                        .with_client(
+                            oauth.as_ref(),
+                            McpOAuthClientRegistration::Auto,
+                            oauth_resource.as_deref(),
+                        )
+                        .with_callback(
+                            callback_port,
+                            callback_url.as_deref(),
+                            global_callback_url.as_deref(),
+                        )
+                        .launch(&oauth_credential_name, &url)
                         .await
                     }
                 };

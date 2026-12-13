@@ -17,6 +17,8 @@ pub mod filter;
 pub mod in_process;
 pub mod manager;
 pub mod metadata;
+#[cfg(feature = "oauth")]
+pub mod oauth;
 pub mod resolver;
 #[cfg(feature = "http")]
 mod rustls_provider;

@@ -16,9 +16,12 @@ use tokio::{
 const REFRESH_COOLDOWN: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy)]
+/// Catalog listing deadline and invalidation policy for a configured server.
 pub(super) struct CatalogListing {
-    pub(super) timeout: Duration,
-    pub(super) refresh_after_notification: bool,
+    /// Deadline used for a catalog fetch.
+    pub timeout: Duration,
+    /// Whether a `tools/list_changed` notification invalidates the cached catalog.
+    pub refresh_after_notification: bool,
 }
 
 #[derive(Default)]

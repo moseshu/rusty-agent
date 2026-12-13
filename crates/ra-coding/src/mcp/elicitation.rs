@@ -59,10 +59,8 @@ impl ElicitationOwner {
 
     pub(super) fn sender(self: &Arc<Self>, server_name: &str) -> SendElicitation {
         let owner = Arc::clone(self);
-        let server_name = server_name.to_owned();
-        Arc::new(move |params| {
+        ra_mcp_runtime::bind_elicitation(server_name, move |server_name, params| {
             let owner = Arc::clone(&owner);
-            let server_name = server_name.clone();
             Box::pin(async move {
                 let Some(requests) = owner.requests.get() else {
                     return ElicitationResponse::new(ElicitationAction::Decline);

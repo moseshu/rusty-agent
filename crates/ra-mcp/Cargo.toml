@@ -17,9 +17,23 @@ default = ["stdio"]
 stdio = ["dep:encoding_rs"]
 http = ["dep:ra-http", "dep:http", "dep:ra-tls", "dep:reqwest", "dep:rustls", "dep:sse-stream", "rmcp/transport-streamable-http-client"]
 # RMCP's authorizing HTTP client for hosts that manage OAuth credentials.
-oauth = ["http", "dep:oauth2", "rmcp/auth"]
+oauth = [
+    "http", "dep:anyhow", "dep:libc", "dep:oauth2", "dep:ra-executor",
+    "dep:ra-keyring-store", "dep:ra-secrets", "dep:sha2", "dep:tiny_http",
+    "dep:urlencoding", "dep:thiserror", "dep:webbrowser", "rmcp/auth",
+]
 
 [dependencies]
+ra-mcp-protocol.workspace = true
+anyhow = { workspace = true, optional = true }
+ra-executor = { workspace = true, optional = true }
+ra-keyring-store = { workspace = true, optional = true }
+ra-secrets = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+tiny_http = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
+webbrowser = { workspace = true, optional = true }
+urlencoding = { workspace = true, optional = true }
 ra-http = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
 ra-tls = { workspace = true, optional = true }
@@ -45,3 +59,6 @@ oauth2 = { workspace = true, optional = true }
 async-trait = { workspace = true }
 
 encoding_rs = { version = "0.8", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }

@@ -204,6 +204,6 @@ pub(super) mod test_api {
     #[must_use]
     pub fn requires_authentication(error: &anyhow::Error) -> bool {
         super::super::connection::auth_failure(error)
-            == ra_mcp::client::http::McpHttpAuthFailure::AuthenticationRequired
+            == crate::client::http::McpHttpAuthFailure::AuthenticationRequired
     }
 }

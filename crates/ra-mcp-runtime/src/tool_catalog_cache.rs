@@ -7,7 +7,7 @@ use ra_mcp::{
 };
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError, Weak},
     time::Duration,
 };
 use tokio::time::Instant;
@@ -15,14 +15,42 @@ use tokio::time::Instant;
 const CAPACITY: usize = 32;
 const TTL: Duration = Duration::from_mins(30);
 
-#[derive(PartialEq, Eq)]
+/// Identity of an in-flight catalog shared by compatible registrations.
 pub(super) struct CacheKey {
-    pub(super) server: String,
-    pub(super) connection_identity: String,
-    /// The client's elicitation capability and MCP extensions, which Codex hashes into its
-    /// catalog identity because a server may list tools differently for them.
-    pub(super) client_context: String,
+    server: String,
+    connection_identity: String,
+    // The transport owns the environment while live. Keep its allocation address unique
+    // until the catalog expires, without keeping the executor connection alive.
+    environment: Option<Weak<ra_executor::Environment>>,
 }
+
+impl CacheKey {
+    pub(super) fn new(
+        server: &str,
+        identity: &str,
+        environment: Option<&Arc<ra_executor::Environment>>,
+    ) -> Self {
+        Self {
+            server: server.to_owned(),
+            connection_identity: identity.to_owned(),
+            environment: environment.map(Arc::downgrade),
+        }
+    }
+}
+
+impl PartialEq for CacheKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.server == other.server
+            && self.connection_identity == other.connection_identity
+            && match (&self.environment, &other.environment) {
+                (Some(left), Some(right)) => Weak::ptr_eq(left, right),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+impl Eq for CacheKey {}
 
 #[derive(Default)]
 pub(super) struct ToolCatalogCache(Mutex<VecDeque<(CacheKey, Arc<CacheEntry>)>>);

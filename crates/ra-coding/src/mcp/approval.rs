@@ -255,19 +255,9 @@ impl ProductMcpTool {
     }
 
     fn check_catalog(&self) -> Result<()> {
-        if matches!(&self.binding, Some(ToolCallBinding::Live(catalog)) if !catalog.is_current()) {
-            let info = self.inner.info();
-            return Err(Error::tool(
-                ToolErrorKind::ExecutionFailed,
-                self.origin().name(),
-                format!(
-                    "tool call rejected because the catalog changed after `{}/{}` was prepared",
-                    ra_mcp::catalog::safe_server_name(info.server_name()),
-                    info.tool().name,
-                ),
-            ));
-        }
-        Ok(())
+        self.binding
+            .as_ref()
+            .map_or(Ok(()), |binding| binding.check_current(&self.inner))
     }
 
     async fn invoke(&self, context: &ToolContext<'_>) -> Result<ToolOutput> {
@@ -451,9 +441,13 @@ impl Tool for ProductMcpTool {
         self.inner.needs_approval(context).await
     }
     async fn call(&self, context: ToolContext<'_>) -> Result<ToolOutput> {
-        if let Some(ToolCallBinding::Startup(deferred)) = &self.binding {
-            let prepared = Box::pin(deferred.prepare_tool(&self.inner, &context)).await?;
-            return prepared.call_prepared(context, true).await;
+        if let Some(binding) = &self.binding
+            && let Some(prepared) = Box::pin(binding.prepare_startup(&self.inner, &context)).await?
+        {
+            let (tool, metadata, catalog) = prepared.into_parts();
+            return super::product_tool(tool, &metadata, catalog)
+                .call_prepared(context, true)
+                .await;
         }
         self.call_prepared(context, false).await
     }

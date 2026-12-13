@@ -10,11 +10,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::client::http::McpHttpOAuthExchange;
 use anyhow::Result;
 use ra_config::McpServerConfig;
 use ra_config::McpServerTransportConfig;
 use ra_executor::HttpClient;
-use ra_mcp::client::http::McpHttpOAuthExchange;
 
 use super::McpOAuthCallbackMode;
 use super::OAuthDiscoveryTimeout;
@@ -116,7 +116,8 @@ pub async fn oauth_login_support(
     .await
 }
 
-pub(crate) async fn oauth_login_support_with_helper(
+/// Checks interactive OAuth support with the supplied header exchange.
+pub async fn oauth_login_support_with_helper(
     transport: &McpServerTransportConfig,
     http_client: Arc<dyn HttpClient>,
     discovery_timeout: OAuthDiscoveryTimeout,
@@ -187,7 +188,8 @@ pub async fn discover_supported_scopes(
     .await
 }
 
-pub(crate) async fn discover_supported_scopes_with_helper(
+/// Discovers supported scopes with the supplied header exchange.
+async fn discover_supported_scopes_with_helper(
     transport: &McpServerTransportConfig,
     http_client: Arc<dyn HttpClient>,
     discovery_timeout: OAuthDiscoveryTimeout,

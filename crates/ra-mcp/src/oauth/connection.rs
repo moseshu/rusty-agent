@@ -18,6 +18,9 @@ use std::sync::Mutex as StdMutex;
 use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::client::http::McpHttpAuthFailure;
+use crate::client::http::{McpHttpOAuthConnection, McpHttpOAuthExchange};
+use crate::client::http::{McpHttpOAuthHooks, McpHttpParams};
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
@@ -25,14 +28,11 @@ use futures::future::BoxFuture;
 use http::HeaderMap;
 use oauth2::TokenResponse;
 use ra_config::AuthKeyringBackendKind;
-use ra_config::McpServerOAuthConfig;
 use ra_config::OAuthCredentialsStoreMode;
+use ra_config::{McpServerConfig, McpServerOAuthConfig, McpServerTransportConfig};
 use ra_executor::HttpClient;
 use ra_keyring_store::DefaultKeyringStore;
 use ra_keyring_store::KeyringStore;
-use ra_mcp::client::http::McpHttpAuthFailure;
-use ra_mcp::client::http::McpHttpOAuthHooks;
-use ra_mcp::client::http::{McpHttpOAuthConnection, McpHttpOAuthExchange};
 use rmcp::transport::auth::AuthError;
 use rmcp::transport::auth::AuthorizationManager;
 use tracing::warn;
@@ -54,8 +54,8 @@ use super::resolved_store::try_resolve_oauth_tokens_from_store_policy;
 use super::runtime::McpOAuthRefreshMode;
 use super::runtime::OAuthRuntime;
 
-/// Stored-credential policy and network route for one product server's OAuth connections.
-pub(crate) struct OAuthConnectionFactory {
+/// Stored-credential policy and network route for one server's OAuth connections.
+pub struct OAuthConnectionFactory {
     home: PathBuf,
     /// The credential name, which isolates servers of different environments.
     server_name: String,
@@ -84,18 +84,149 @@ struct Attempt {
 }
 
 /// Changed credentials found for a server's failed attempt, not yet applied.
-pub(crate) struct RecoveredCredentials {
+pub struct RecoveredCredentials {
     store: ResolvedOAuthCredentialStore,
     attempt: u64,
 }
 
-/// Inputs shared by every OAuth-capable server of one product registry.
+/// Credential storage and refresh settings shared by the host's OAuth connections.
 #[derive(Clone)]
-pub(crate) struct OAuthConnectionPolicy {
-    pub(crate) home: PathBuf,
-    pub(crate) store_mode: OAuthCredentialsStoreMode,
-    pub(crate) keyring_backend_kind: AuthKeyringBackendKind,
-    pub(crate) refresh_mode: McpOAuthRefreshMode,
+pub struct OAuthConnectionPolicy {
+    home: PathBuf,
+    store_mode: OAuthCredentialsStoreMode,
+    keyring_backend_kind: AuthKeyringBackendKind,
+    refresh_mode: McpOAuthRefreshMode,
+}
+
+/// Failure to read a registration's OAuth credentials.
+#[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OAuthSnapshotError {
+    /// A writer currently holds the credential store lock.
+    Contended,
+    /// The credential store could not be read.
+    Unreadable,
+}
+
+impl OAuthConnectionPolicy {
+    /// Uses the selected store and refresh policy for the host's connections.
+    #[must_use]
+    pub const fn new(
+        home: PathBuf,
+        store_mode: OAuthCredentialsStoreMode,
+        keyring_backend_kind: AuthKeyringBackendKind,
+        refresh_mode: McpOAuthRefreshMode,
+    ) -> Self {
+        Self {
+            home,
+            store_mode,
+            keyring_backend_kind,
+            refresh_mode,
+        }
+    }
+
+    /// Home directory containing the selected credential store.
+    #[must_use]
+    pub fn home(&self) -> &std::path::Path {
+        &self.home
+    }
+
+    /// The configured credential store.
+    #[must_use]
+    pub const fn store_mode(&self) -> OAuthCredentialsStoreMode {
+        self.store_mode
+    }
+
+    /// The selected keyring backend.
+    #[must_use]
+    pub const fn keyring_backend_kind(&self) -> AuthKeyringBackendKind {
+        self.keyring_backend_kind
+    }
+
+    /// The refresh policy used by new connections.
+    #[must_use]
+    pub const fn refresh_mode(&self) -> McpOAuthRefreshMode {
+        self.refresh_mode
+    }
+
+    /// Reads stored credentials for comparing a new registration to its live connection.
+    pub fn startup_credentials(
+        &self,
+        credential_name: &str,
+        url: &str,
+    ) -> std::result::Result<Option<StoredOAuthTokens>, OAuthSnapshotError> {
+        StoredOAuthCredentialSnapshot::try_read_for_runtime(
+            &self.home,
+            credential_name,
+            url,
+            self.store_mode,
+            self.keyring_backend_kind,
+        )
+        .map(|snapshot| snapshot.map(|snapshot| snapshot.credentials().clone()))
+        .map_err(|error| {
+            if super::oauth_store_is_contended(&error) {
+                OAuthSnapshotError::Contended
+            } else {
+                OAuthSnapshotError::Unreadable
+            }
+        })
+    }
+
+    /// Installs stored-credential OAuth on a configured HTTP transport.
+    ///
+    /// The transport endpoint must exactly match the URL used to look up credentials.
+    /// The returned handle tracks the credentials associated with each connection attempt.
+    pub fn attach(
+        &self,
+        params: McpHttpParams,
+        config: &McpServerConfig,
+        credential_name: &str,
+        http_client: Arc<dyn HttpClient>,
+        redirect_mode: StreamableHttpRedirectMode,
+    ) -> ra_core::error::Result<(McpHttpParams, Arc<OAuthConnectionFactory>)> {
+        let McpServerTransportConfig::StreamableHttp {
+            url,
+            http_headers,
+            env_http_headers,
+            ..
+        } = &config.transport
+        else {
+            return Err(ra_core::error::Error::config(
+                "MCP OAuth requires an HTTP transport",
+            ));
+        };
+        if params.endpoint() != url {
+            return Err(ra_core::error::Error::config(
+                "MCP OAuth endpoint does not match the configured URL",
+            ));
+        }
+        let has_configured_headers = http_headers
+            .as_ref()
+            .is_some_and(|headers| !headers.is_empty())
+            || env_http_headers
+                .as_ref()
+                .is_some_and(|headers| !headers.is_empty());
+        let default_headers = super::http_client::build_default_headers(
+            http_headers.clone(),
+            env_http_headers.clone(),
+        )
+        .map_err(|_| ra_core::error::Error::config("invalid MCP HTTP headers"))?;
+        let factory = Arc::new(OAuthConnectionFactory::new(
+            self,
+            credential_name.to_owned(),
+            url.clone(),
+            default_headers,
+            has_configured_headers,
+            http_client,
+            redirect_mode,
+            config.oauth.clone(),
+        ));
+        let connect = Arc::clone(&factory);
+        Ok((
+            params.with_oauth(move |exchange| Arc::clone(&connect).connect(exchange)),
+            factory,
+        ))
+    }
 }
 
 impl OAuthConnectionFactory {
@@ -103,7 +234,8 @@ impl OAuthConnectionFactory {
         clippy::too_many_arguments,
         reason = "Mirrors the source's per-server transport recipe fields."
     )]
-    pub(crate) fn new(
+    /// Captures the transport and credential inputs for an MCP OAuth connection.
+    fn new(
         policy: &OAuthConnectionPolicy,
         server_name: String,
         url: String,
@@ -133,7 +265,7 @@ impl OAuthConnectionFactory {
     }
 
     /// The credentials managed by the latest connection, or `None` when it manages none.
-    pub(crate) async fn managed_credentials(&self) -> Option<Option<StoredOAuthTokens>> {
+    pub async fn managed_credentials(&self) -> Option<Option<StoredOAuthTokens>> {
         let runtime = self
             .runtime
             .lock()
@@ -142,7 +274,8 @@ impl OAuthConnectionFactory {
         Some(runtime.stored_credentials().await)
     }
 
-    pub(crate) fn uses_stored_credentials(&self) -> bool {
+    /// Whether the current connection attempt used credentials read from storage.
+    pub fn uses_stored_credentials(&self) -> bool {
         self.uses_stored_credentials.load(Ordering::Acquire)
     }
 
@@ -155,7 +288,7 @@ impl OAuthConnectionFactory {
     /// The store is chosen as the source's snapshot `reload` does: a connection that used the
     /// file under `Auto` store policy, or found no credentials, follows store policy again, so it
     /// can move to the keyring; any other connection rereads the store it pinned.
-    pub(crate) fn detect_recovered_credentials(&self) -> Option<RecoveredCredentials> {
+    pub fn detect_recovered_credentials(&self) -> Option<RecoveredCredentials> {
         self.detect_recovered_credentials_in(&DefaultKeyringStore)
     }
 
@@ -213,7 +346,7 @@ impl OAuthConnectionFactory {
     /// Pins the store of recovered credentials when no later connection attempt has run since
     /// they were found, so the reconnect reads them, as the source's rebuilt registration pins
     /// the store its fresh snapshot came from. Returns whether it applied.
-    pub(crate) fn apply_recovered_credentials(&self, recovered: &RecoveredCredentials) -> bool {
+    pub fn apply_recovered_credentials(&self, recovered: &RecoveredCredentials) -> bool {
         let attempt = self
             .attempted_credentials
             .lock()
@@ -250,7 +383,7 @@ impl OAuthConnectionFactory {
     }
 
     /// Prepares one connection's authorization, mapping failures to safe framework errors.
-    pub(crate) async fn connect(
+    async fn connect(
         self: Arc<Self>,
         helper_exchange: Option<McpHttpOAuthExchange>,
     ) -> ra_core::error::Result<Option<McpHttpOAuthConnection>> {
@@ -509,9 +642,6 @@ pub(crate) fn auth_failure(error: &anyhow::Error) -> McpHttpAuthFailure {
         McpHttpAuthFailure::AuthorizationFailed
     }
 }
-
-/// Shared handle used by product registrations and reuse decisions.
-pub(crate) type SharedOAuthConnectionFactory = Arc<OAuthConnectionFactory>;
 
 impl std::fmt::Debug for OAuthConnectionFactory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

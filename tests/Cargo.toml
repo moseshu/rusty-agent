@@ -41,6 +41,8 @@ members = [
     "it-tls",
     "it-sandbox",
     "it-mcp",
+    "it-mcp-runtime",
+    "it-mcp-protocol",
     "it-protocol",
     "it-eval",
     "it-patch",

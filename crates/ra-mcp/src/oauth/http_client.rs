@@ -17,6 +17,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::client::http::{McpHttpOAuthExchange, reqwest};
 use futures::StreamExt;
 use http::HeaderMap;
 use http::HeaderName;
@@ -36,7 +37,6 @@ use ra_executor::HttpClient;
 use ra_executor::protocol::HttpHeader;
 use ra_executor::protocol::HttpRedirectPolicy;
 use ra_executor::protocol::HttpRequestParams;
-use ra_mcp::client::http::{McpHttpOAuthExchange, reqwest};
 use rmcp::transport::auth::AuthorizationMetadata;
 use rmcp::transport::auth::OAuthHttpClient;
 use rmcp::transport::auth::OAuthHttpClientError;
@@ -72,7 +72,7 @@ pub enum StreamableHttpRedirectMode {
 
 /// Builds resource-origin default headers from static and environment-sourced values.
 /// Invalid names, invalid values and empty environment values are skipped with a warning.
-pub(crate) fn build_default_headers(
+pub(super) fn build_default_headers(
     http_headers: Option<HashMap<String, String>>,
     env_http_headers: Option<HashMap<String, String>>,
 ) -> anyhow::Result<HeaderMap> {

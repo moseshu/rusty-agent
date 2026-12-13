@@ -23,6 +23,7 @@ workspace = true
 test-api = []
 
 [dependencies]
+ra-mcp-protocol.workspace = true
 ra-hooks-protocol.workspace = true
 schemars = { workspace = true }
 ra-config = { workspace = true }

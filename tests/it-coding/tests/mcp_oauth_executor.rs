@@ -240,7 +240,7 @@ async fn save(home: &std::path::Path, name: &str, access_token: &str) {
     .unwrap();
 }
 
-async fn connect(home: &std::path::Path) -> (Arc<CodingMcpRuntime>, Requests) {
+async fn executor() -> (ra_executor::EnvironmentManager, Requests) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
     let requests = Requests::default();
@@ -251,21 +251,33 @@ async fn connect(home: &std::path::Path) -> (Arc<CodingMcpRuntime>, Requests) {
         }
     });
     let manager = ra_executor::EnvironmentManager::create_for_tests(Some(url), None).await;
+    (manager, requests)
+}
+
+fn registrations(
+    home: &std::path::Path,
+    manager: &ra_executor::EnvironmentManager,
+) -> Vec<ra_coding::mcp::McpServerConfig> {
     let mut catalog = ResolvedMcpCatalog::builder();
     catalog.register(McpServerRegistration::from_executor_config(
         "docs".into(),
         executor_config(),
     ));
-    let cwd = tempfile::tempdir().unwrap();
     let plan = product_mcp_servers_with_executor_and_oauth_for_test(
         &catalog.build(),
-        cwd.path(),
-        &manager,
+        home,
+        manager,
         home,
         OAuthCredentialsStoreMode::File,
     );
     assert!(plan.unavailable.is_empty(), "{:?}", plan.unavailable);
-    let runtime = CodingMcpRuntime::new(plan.servers, McpDiscoveryOptions::new()).unwrap();
+    plan.servers
+}
+
+async fn connect(home: &std::path::Path) -> (Arc<CodingMcpRuntime>, Requests) {
+    let (manager, requests) = executor().await;
+    let runtime =
+        CodingMcpRuntime::new(registrations(home, &manager), McpDiscoveryOptions::new()).unwrap();
     runtime.connect_all().await.unwrap();
     (runtime, requests)
 }
@@ -458,4 +470,85 @@ async fn global_login_reaches_an_executor_server_through_its_environment() {
         0
     );
     assert_eq!(discoveries(&other_requests), 0);
+}
+
+#[tokio::test]
+async fn replacing_the_executor_under_the_same_id_routes_to_the_new_instance() {
+    let home = TempHome::new();
+    let key = executor_config().oauth_credential_name("docs").into_owned();
+    save(home.path(), &key, "executor-token").await;
+    let (runtime, old) = connect(home.path()).await;
+    assert_eq!(
+        runtime.get_mcp_status()[0].runtime_status(),
+        Some(Status::Connected)
+    );
+    let (next, new) = executor().await;
+    runtime
+        .replace_mcp_servers(registrations(home.path(), &next))
+        .await
+        .unwrap();
+    assert_eq!(
+        runtime.connect_all().await.unwrap()[0].runtime_status(),
+        Some(Status::Connected)
+    );
+    assert!(
+        protocol_requests(&old)
+            .iter()
+            .any(|(method, _)| method == "DELETE")
+    );
+    assert!(
+        protocol_requests(&new)
+            .iter()
+            .any(|(method, auth)| method == "POST" && auth.as_deref() == Some(ACCEPTED))
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn switching_oauth_home_with_identical_tokens_rebinds_future_reconnects() {
+    let old = TempHome::new();
+    let new = TempHome::new();
+    let key = executor_config().oauth_credential_name("docs").into_owned();
+    let credentials = tokens(&key, "executor-token");
+    for home in [&old, &new] {
+        save_oauth_tokens(
+            home.path(),
+            &key,
+            &credentials,
+            OAuthCredentialsStoreMode::File,
+            AuthKeyringBackendKind::Direct,
+        )
+        .await
+        .unwrap();
+    }
+    let (manager, requests) = executor().await;
+    let runtime = CodingMcpRuntime::new(
+        registrations(old.path(), &manager),
+        McpDiscoveryOptions::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        runtime.connect_all().await.unwrap()[0].runtime_status(),
+        Some(Status::Connected)
+    );
+    runtime
+        .replace_mcp_servers(registrations(new.path(), &manager))
+        .await
+        .unwrap();
+    runtime.connect_all().await.unwrap();
+    save(old.path(), &key, "stale-home").await;
+    requests.lock().unwrap().clear();
+    let status = runtime
+        .reconnect_mcp_server(Some("docs"), false)
+        .await
+        .unwrap();
+    assert_eq!(status[0].runtime_status(), Some(Status::Connected));
+    let protocol = protocol_requests(&requests);
+    assert!(protocol.iter().any(|(method, _)| method == "POST"));
+    assert!(
+        protocol
+            .iter()
+            .all(|(_, auth)| auth.as_deref() == Some(ACCEPTED))
+    );
+    runtime.shutdown().await.unwrap();
 }

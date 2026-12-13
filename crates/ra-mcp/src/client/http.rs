@@ -243,6 +243,12 @@ impl McpHttpParams {
             oauth: None,
         }
     }
+
+    #[cfg(feature = "oauth")]
+    pub(crate) fn endpoint(&self) -> &str {
+        &self.url
+    }
+
     /// Explicitly routes product requests through the owner's destination and proxy policy.
     /// Authentication callbacks still prepare each request; the selected factory owns transport.
     #[must_use]

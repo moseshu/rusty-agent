@@ -35,6 +35,8 @@ const TRACKED: &[&str] = &[
     "ra-uds",
     "ra-sandbox",
     "ra-mcp",
+    "ra-mcp-protocol",
+    "ra-mcp-runtime",
     "ra-plugin",
     "ra-skills",
     "ra-hooks",

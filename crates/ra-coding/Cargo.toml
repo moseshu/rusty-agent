@@ -11,7 +11,7 @@ repository.workspace = true
 workspace = true
 
 [features]
-test-api = ["ra-config/test-api", "ra-hooks/test-api", "ra-login/test-api"]
+test-api = ["ra-config/test-api", "ra-hooks/test-api", "ra-login/test-api", "ra-mcp/test-api", "ra-mcp-runtime/test-api"]
 
 [dependencies]
 ra-network-proxy.workspace = true
@@ -44,8 +44,6 @@ ra-core = { workspace = true }
 ra-model = { workspace = true }
 ra-aws-auth = { workspace = true }
 ra-keyring-store = { workspace = true }
-ra-secrets = { workspace = true }
-oauth2 = { workspace = true }
 # Matches ra-mcp; `auth` adds RMCP's OAuth discovery and authorization manager.
 rmcp = { version = "=3.9.0", default-features = false, features = ["auth"] }
 ra-login = { workspace = true }
@@ -55,6 +53,7 @@ ra-prompt = { workspace = true }
 ra-context = { workspace = true }
 ra-exec = { workspace = true }
 ra-mcp = { workspace = true, features = ["oauth"] }
+ra-mcp-runtime.workspace = true
 ra-patch = { workspace = true }
 ra-tools = { workspace = true }
 ra-protocol = { workspace = true }
@@ -70,9 +69,6 @@ toml = { workspace = true, features = ["preserve_order"] }
 toml_edit = { workspace = true }
 semver = { workspace = true }
 sha2 = { workspace = true }
-tiny_http = { workspace = true }
-urlencoding = { workspace = true }
-webbrowser = { workspace = true }
 percent-encoding = { workspace = true }
 serde_yaml = { workspace = true }
 async-trait = { workspace = true }

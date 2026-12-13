@@ -5269,7 +5269,6 @@ dependencies = [
  "include_dir",
  "indexmap",
  "libc",
- "oauth2",
  "opentelemetry",
  "percent-encoding",
  "ra-aws-auth",
@@ -5286,6 +5285,7 @@ dependencies = [
  "ra-keyring-store",
  "ra-login",
  "ra-mcp",
+ "ra-mcp-runtime",
  "ra-model",
  "ra-network-proxy",
  "ra-patch",
@@ -5294,7 +5294,6 @@ dependencies = [
  "ra-prompt",
  "ra-protocol",
  "ra-runtime",
- "ra-secrets",
  "ra-skills",
  "ra-tools",
  "rand 0.9.5",
@@ -5314,7 +5313,6 @@ dependencies = [
  "tar",
  "tempfile",
  "thiserror 2.0.21",
- "tiny_http",
  "tokio",
  "tokio-util",
  "toml 0.9.12+spec-1.1.0",
@@ -5323,9 +5321,7 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-bash",
  "url",
- "urlencoding",
  "uuid",
- "webbrowser",
  "windows-sys 0.61.2",
  "zip",
 ]
@@ -5652,16 +5648,22 @@ dependencies = [
 name = "ra-mcp"
 version = "0.3.0"
 dependencies = [
+ "anyhow",
  "async-trait",
  "base64 0.22.1",
  "encoding_rs",
  "futures",
  "http",
+ "libc",
  "oauth2",
  "ra-config",
  "ra-core",
+ "ra-executor",
  "ra-http",
+ "ra-keyring-store",
+ "ra-mcp-protocol",
  "ra-paths",
+ "ra-secrets",
  "ra-tls",
  "reqwest 0.13.5",
  "rmcp",
@@ -5669,7 +5671,44 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1",
+ "sha2 0.10.9",
  "sse-stream",
+ "thiserror 2.0.21",
+ "tiny_http",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+ "urlencoding",
+ "webbrowser",
+]
+
+[[package]]
+name = "ra-mcp-protocol"
+version = "0.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ra-mcp-runtime"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "futures",
+ "http",
+ "ra-config",
+ "ra-core",
+ "ra-exec",
+ "ra-executor",
+ "ra-http",
+ "ra-mcp",
+ "ra-mcp-protocol",
+ "ra-tools",
+ "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "tokio-util",
  "tracing",
@@ -5809,6 +5848,7 @@ dependencies = [
  "ra-core",
  "ra-executor-protocol",
  "ra-hooks-protocol",
+ "ra-mcp-protocol",
  "ra-paths",
  "ra-plugin",
  "ra-runtime",

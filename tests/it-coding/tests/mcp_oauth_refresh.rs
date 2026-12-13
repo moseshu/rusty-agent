@@ -48,8 +48,7 @@ use wiremock::matchers::body_string_contains;
 use wiremock::matchers::method;
 use wiremock::matchers::path;
 
-const REFRESH_LOCK_CONTENTION_EVENT_TARGET: &str =
-    "ra_coding::mcp::oauth::refresh_lock::contention";
+const REFRESH_LOCK_CONTENTION_EVENT_TARGET: &str = test_api::REFRESH_LOCK_CONTENTION_EVENT_TARGET;
 const MODES: [McpOAuthRefreshMode; 2] = [
     McpOAuthRefreshMode::Legacy,
     McpOAuthRefreshMode::Coordinated,

@@ -27,6 +27,47 @@ use syn::{Item, Visibility};
 /// triplet. The set is POSIX's, not an open classification, and code that turns a mode into bits
 /// must be able to cover all of it.
 const EXHAUSTIVE_ALLOWED: &[(&str, &str)] = &[
+    // OAuth public states keep the coding API’s exhaustive matches. Runtime statuses follow the
+    // existing lifecycle taxonomy and Codex’s startup event states, matched exhaustively by the host.
+    (
+        "crates/ra-mcp/src/oauth/auth_status.rs",
+        "OAuthDiscoveryTimeout",
+    ),
+    ("crates/ra-mcp-protocol/src/lib.rs", "McpAuthState"),
+    ("crates/ra-mcp-protocol/src/lib.rs", "McpLoginRequirement"),
+    (
+        "crates/ra-mcp/src/oauth/callback.rs",
+        "McpOAuthCallbackMode",
+    ),
+    (
+        "crates/ra-mcp/src/oauth/client_registration.rs",
+        "McpOAuthClientRegistration",
+    ),
+    (
+        "crates/ra-mcp/src/oauth/http_client.rs",
+        "StreamableHttpRedirectMode",
+    ),
+    (
+        "crates/ra-mcp/src/oauth/login_support.rs",
+        "McpOAuthLoginSupport",
+    ),
+    (
+        "crates/ra-mcp/src/oauth/login_support.rs",
+        "McpOAuthScopesSource",
+    ),
+    ("crates/ra-mcp/src/oauth/runtime.rs", "McpOAuthRefreshMode"),
+    // Existing test API projections have fixed variants for the storage implementation's branches.
+    ("crates/ra-mcp/src/oauth.rs", "ResolvedStore"),
+    ("crates/ra-mcp/src/oauth/store_lock.rs", "OAuthStoreKind"),
+    (
+        "crates/ra-mcp/src/oauth/store_lock.rs",
+        "OAuthStoreLockKind",
+    ),
+    ("crates/ra-mcp-protocol/src/lib.rs", "McpStartupStatus"),
+    (
+        "crates/ra-mcp-protocol/src/lib.rs",
+        "McpStartupFailureReason",
+    ),
     // Codex core-plugin-common's identifier error stays exhaustive at the old re-export.
     ("crates/ra-plugin/src/identity.rs", "PluginIdError"),
     // Codex plugin/src/manifest.rs and provider.rs: manifest declarations, resource locators and
@@ -266,6 +307,24 @@ const EXHAUSTIVE_ALLOWED: &[(&str, &str)] = &[
 /// so the rationale travels with the source. This is not a general exemption for product records,
 /// nor approval of every omitted service. These exemptions retain source compatibility costs.
 const PUBLIC_FIELDS_ALLOWED: &[(&str, &str)] = &[
+    // Ported OAuth credential and discovery records retain their existing public fields.
+    // Runtime plan and binding metadata carry host-supplied registration inputs.
+    ("crates/ra-mcp/src/oauth.rs", "StoredOAuthTokens"),
+    ("crates/ra-mcp/src/oauth.rs", "WrappedOAuthTokenResponse"),
+    (
+        "crates/ra-mcp/src/oauth/auth_status.rs",
+        "StreamableHttpOAuthDiscovery",
+    ),
+    (
+        "crates/ra-mcp/src/oauth/login_support.rs",
+        "McpOAuthLoginConfig",
+    ),
+    (
+        "crates/ra-mcp/src/oauth/login_support.rs",
+        "ResolvedMcpOAuthScopes",
+    ),
+    ("crates/ra-mcp-runtime/src/lib.rs", "RuntimeMcpPlan"),
+    ("crates/ra-mcp-runtime/src/lib.rs", "McpBindingMetadata"),
     // Codex plugin identity and contribution records retain literal construction through existing
     // product re-exports. App declarations are data only and do not access the account backend.
     ("crates/ra-plugin/src/identity.rs", "PluginId"),

@@ -13,6 +13,8 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::status::McpAuthStatus;
+use crate::status::McpServerStartupFailureReason;
 use anyhow::Result;
 use ra_config::AuthKeyringBackendKind;
 use ra_config::McpServerAuth;
@@ -20,19 +22,17 @@ use ra_config::McpServerConfig;
 use ra_config::McpServerTransportConfig;
 use ra_config::OAuthCredentialsStoreMode;
 use ra_executor::HttpClient;
-use ra_protocol::server::protocol::McpAuthStatus;
-use ra_protocol::server::protocol::McpServerStartupFailureReason;
 use tracing::warn;
 
-use super::McpAuthState;
-use super::McpLoginRequirement;
-use super::OAuthDiscoveryTimeout;
-use super::StreamableHttpRedirectMode;
-use super::auth_status::auth_status_from_credentials_async;
-use super::determine_streamable_http_auth_status;
+use ra_mcp::oauth::McpAuthState;
+use ra_mcp::oauth::McpLoginRequirement;
+use ra_mcp::oauth::OAuthDiscoveryTimeout;
+use ra_mcp::oauth::StreamableHttpRedirectMode;
+use ra_mcp::oauth::auth_status_from_credentials_async;
+use ra_mcp::oauth::determine_streamable_http_auth_status;
 
 /// Computes one product server's authentication status on demand.
-pub(crate) struct AuthStatusProbe {
+pub struct AuthStatusProbe {
     home: PathBuf,
     name: String,
     config: McpServerConfig,
@@ -47,7 +47,7 @@ impl AuthStatusProbe {
     ///
     /// Discovery for a remote server goes through its executor; a missing executor environment
     /// makes the status unknown, as the source's runtime-context resolution failure does.
-    pub(crate) fn new(
+    pub fn new(
         home: &Path,
         name: &str,
         server: &ra_mcp::ResolvedMcpServer,
@@ -60,9 +60,7 @@ impl AuthStatusProbe {
         let http_client = if config.is_local_environment() {
             Ok(Arc::clone(local_http_client))
         } else {
-            remote_mcp
-                .and_then(|manager| manager.get_environment(&config.environment_id))
-                .filter(|environment| environment.is_remote())
+            crate::remote_environment(remote_mcp, &config.environment_id)
                 .map(|environment| environment.get_http_client())
                 .ok_or_else(|| {
                     format!(
@@ -88,22 +86,25 @@ impl AuthStatusProbe {
     }
 
     /// The HTTP route of discovery, or why the server has none.
-    pub(crate) fn http_client(&self) -> std::result::Result<Arc<dyn HttpClient>, String> {
+    pub fn http_client(&self) -> std::result::Result<Arc<dyn HttpClient>, String> {
         self.http_client.clone()
     }
 
     /// Where the server's credentials are stored.
-    pub(crate) const fn store_mode(&self) -> OAuthCredentialsStoreMode {
+    #[must_use]
+    pub const fn store_mode(&self) -> OAuthCredentialsStoreMode {
         self.store_mode
     }
 
     /// The keyring backend of the server's credentials.
-    pub(crate) const fn keyring_backend_kind(&self) -> AuthKeyringBackendKind {
+    #[must_use]
+    pub const fn keyring_backend_kind(&self) -> AuthKeyringBackendKind {
         self.keyring_backend_kind
     }
 
     /// The redirect policy of the server's OAuth requests.
-    pub(crate) const fn redirect_mode(&self) -> StreamableHttpRedirectMode {
+    #[must_use]
+    pub const fn redirect_mode(&self) -> StreamableHttpRedirectMode {
         self.redirect_mode
     }
 
@@ -137,7 +138,7 @@ impl AuthStatusProbe {
         )
         .await
         {
-            auth_status(state)
+            state.into()
         } else {
             // Discovery errors can contain credential-bearing URLs and remote diagnostics.
             warn!(server = %self.name, "failed to determine MCP authentication status");
@@ -172,7 +173,7 @@ impl AuthStatusProbe {
         let store_mode = self.store_mode;
         let keyring_backend_kind = self.keyring_backend_kind;
         let state = tokio::task::spawn_blocking(move || {
-            super::determine_streamable_http_auth_status_from_credentials(
+            ra_mcp::oauth::determine_streamable_http_auth_status_from_credentials(
                 &home,
                 &credential_name,
                 &url,
@@ -216,19 +217,9 @@ pub(crate) fn startup_failure_reason(
     }
 }
 
-/// Maps the internal state to the reported wire status.
-pub(crate) fn auth_status(state: McpAuthState) -> McpAuthStatus {
-    match state {
-        McpAuthState::Unsupported => McpAuthStatus::Unsupported,
-        McpAuthState::Unknown => McpAuthStatus::Unknown,
-        McpAuthState::LoggedOut(_) => McpAuthStatus::NotLoggedIn,
-        McpAuthState::BearerToken => McpAuthStatus::BearerToken,
-        McpAuthState::OAuth => McpAuthStatus::OAuth,
-    }
-}
-
 /// A server without a connection route can still have a configuration-only status.
-pub(crate) fn unavailable_auth_status(config: &McpServerConfig) -> McpAuthStatus {
+#[must_use]
+pub fn unavailable_auth_status(config: &McpServerConfig) -> McpAuthStatus {
     if matches!(config.auth, McpServerAuth::EmaAuth) {
         if config.ema_registration().is_none() {
             McpAuthStatus::Unsupported
@@ -315,14 +306,14 @@ async fn compute_auth_status(
 
 /// Status computation exposed to the separate test workspace.
 #[cfg(feature = "test-api")]
-pub(super) mod test_api {
+pub mod test_api {
     #![allow(missing_docs, reason = "Test-only access to the listing status probe.")]
     use std::sync::Arc;
 
+    use crate::status::McpAuthStatus;
     use ra_config::AuthKeyringBackendKind;
     use ra_config::OAuthCredentialsStoreMode;
     use ra_executor::HttpClient;
-    use ra_protocol::server::protocol::McpAuthStatus;
 
     /// Computes the status `mcpServerStatus/list` reports for one resolved server.
     pub async fn listed_auth_status(

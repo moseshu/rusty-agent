@@ -23,7 +23,7 @@ const REFRESH_LOCK_ACQUIRE_TIMEOUT: Duration = Duration::from_mins(/*mins*/ 1);
 const REFRESH_LOCK_RETRY_SLEEP: Duration = Duration::from_millis(/*millis*/ 50);
 // Keep this internal target stable so diagnostics and cross-process tests can distinguish actual
 // WouldBlock contention from a contender that merely started late and observed persisted tokens.
-const LOCK_CONTENTION_EVENT_TARGET: &str = "ra_coding::mcp::oauth::refresh_lock::contention";
+const LOCK_CONTENTION_EVENT_TARGET: &str = "ra_mcp::oauth::refresh_lock::contention";
 
 pub(crate) struct RefreshCredentialLock {
     _file: File,
@@ -104,6 +104,9 @@ pub(super) mod test_api {
     #![allow(missing_docs, reason = "Test-only access to the credential lock.")]
     use std::path::Path;
     use std::time::Duration;
+
+    /// Log target emitted after a refresh contender reaches the lock.
+    pub const REFRESH_LOCK_CONTENTION_EVENT_TARGET: &str = super::LOCK_CONTENTION_EVENT_TARGET;
 
     /// Held per-credential lock. Dropping it releases the lock.
     pub struct HeldRefreshCredentialLock(

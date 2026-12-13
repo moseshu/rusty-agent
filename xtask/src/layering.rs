@@ -89,7 +89,9 @@ const LAYERS: &[(&str, Layer)] = &[
     ("ra-tls", Layer::Service),
     ("ra-sandbox", Layer::Service),
     ("ra-session", Layer::Service),
+    ("ra-mcp-protocol", Layer::Service),
     ("ra-mcp", Layer::Service),
+    ("ra-mcp-runtime", Layer::Reusable),
     ("ra-protocol", Layer::Service),
     ("ra-eval", Layer::Service),
     ("ra-tools", Layer::Reusable),
@@ -229,9 +231,37 @@ const ALLOWED_INTERNAL_DEPS: &[(&str, &[&str])] = &[
     // tools live in `ra-tools` and reach a session only through `ra-core`'s protocol.
     ("ra-sandbox", &["ra-core"]),
     ("ra-session", &["ra-core"]),
+    ("ra-mcp-protocol", &[]),
+    // OAuth uses the shared executor HTTP interface, keyring and secrets stores, corresponding
+    // to the exec-server, keyring-store and secrets dependencies of Codex rmcp-client.
     (
         "ra-mcp",
-        &["ra-core", "ra-config", "ra-paths", "ra-tls", "ra-http"],
+        &[
+            "ra-mcp-protocol",
+            "ra-core",
+            "ra-config",
+            "ra-paths",
+            "ra-tls",
+            "ra-http",
+            "ra-executor",
+            "ra-keyring-store",
+            "ra-secrets",
+        ],
+    ),
+    // The independent connection runtime binds MCP registrations to executor environments and
+    // uses the existing MCP namespace's resource tools.
+    (
+        "ra-mcp-runtime",
+        &[
+            "ra-config",
+            "ra-core",
+            "ra-exec",
+            "ra-executor",
+            "ra-http",
+            "ra-mcp",
+            "ra-mcp-protocol",
+            "ra-tools",
+        ],
     ),
     // `ra-runtime` for the live thread whose turns the app server starts, steers and interrupts, as
     // Codex's app-server drives `codex-core`'s `CodexThread`. The server still runs no loop of its
@@ -246,6 +276,7 @@ const ALLOWED_INTERNAL_DEPS: &[(&str, &[&str])] = &[
             // protocol crate; the old protocol paths re-export them. Only the record crate, never
             // the engine, so the app server does not pull in hook execution.
             "ra-hooks-protocol",
+            "ra-mcp-protocol",
             "ra-executor-protocol",
             "ra-config",
             "ra-core",
@@ -356,6 +387,7 @@ const ALLOWED_INTERNAL_DEPS: &[(&str, &[&str])] = &[
             "ra-context",
             "ra-exec",
             "ra-mcp",
+            "ra-mcp-runtime",
             "ra-patch",
             "ra-tools",
             "ra-protocol",

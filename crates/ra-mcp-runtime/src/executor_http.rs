@@ -12,7 +12,9 @@ use ra_mcp::{
     client::http::{HttpExchangeDiagnostic, McpHttpParams, reqwest},
 };
 
-pub(super) fn params(
+/// Builds MCP HTTP parameters for requests owned by a remote executor.
+#[must_use]
+pub(super) fn executor_http_params(
     url: &str,
     headers: BTreeMap<String, String>,
     environment: Arc<Environment>,

@@ -1,0 +1,34 @@
+[package]
+name = "ra-mcp-runtime"
+description = "Host-independent MCP connection runtime, startup state, and tool catalog ownership."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+test-api = []
+
+[dependencies]
+ra-mcp-protocol.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+http.workspace = true
+ra-config.workspace = true
+ra-core.workspace = true
+ra-exec.workspace = true
+ra-executor.workspace = true
+ra-http.workspace = true
+ra-mcp = { workspace = true, features = ["oauth"] }
+ra-tools.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+url.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true

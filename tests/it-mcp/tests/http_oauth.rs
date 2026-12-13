@@ -516,3 +516,42 @@ async fn exchange_requests_carry_the_oauth_token_and_failed_initialize_cleanup_u
         "{seen:?}"
     );
 }
+
+#[test]
+fn stored_oauth_requires_the_exact_configured_endpoint() {
+    use ra_config::{AuthKeyringBackendKind, McpServerConfig, OAuthCredentialsStoreMode};
+    use ra_http::{HttpClientFactory, OutboundProxyPolicy};
+    use ra_mcp::oauth::{McpOAuthRefreshMode, OAuthConnectionPolicy, StreamableHttpRedirectMode};
+
+    let home = tempfile::tempdir().unwrap();
+    let policy = OAuthConnectionPolicy::new(
+        home.path().into(),
+        OAuthCredentialsStoreMode::File,
+        AuthKeyringBackendKind::Direct,
+        McpOAuthRefreshMode::Legacy,
+    );
+    let config: McpServerConfig = serde_json::from_value(json!({
+        "url":"https://example.org/mcp?key=config-secret"
+    }))
+    .unwrap();
+    let http = Arc::new(ra_executor::RouteAwareHttpClient::new(
+        HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
+    ));
+    for url in [
+        "https://other.example.org/mcp?key=config-secret",
+        "https://example.org/other?key=config-secret",
+        "https://example.org/mcp?key=transport-secret",
+    ] {
+        let Err(error) = policy.attach(
+            McpHttpParams::new(url),
+            &config,
+            "docs",
+            http.clone(),
+            StreamableHttpRedirectMode::Legacy,
+        ) else {
+            panic!("accepted a different OAuth endpoint");
+        };
+        assert!(error.to_string().contains("endpoint"));
+        assert!(!error.to_string().contains("secret"));
+    }
+}

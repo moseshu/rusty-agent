@@ -36,12 +36,12 @@ pub(super) fn authentication_required(error: &Error) -> bool {
 /// every server points at the client's sign-in flow, as the source does for remote servers.
 pub(super) fn authentication_error_display(
     server_name: &str,
-    reason: Option<ra_protocol::server::protocol::McpServerStartupFailureReason>,
+    reason: Option<crate::status::McpServerStartupFailureReason>,
 ) -> String {
     let auth_status = match reason {
-        Some(
-            ra_protocol::server::protocol::McpServerStartupFailureReason::ReauthenticationRequired,
-        ) => "requires OAuth reauthentication",
+        Some(crate::status::McpServerStartupFailureReason::ReauthenticationRequired) => {
+            "requires OAuth reauthentication"
+        }
         _ => "is not logged in",
     };
     format!("The {server_name} MCP server {auth_status}. Use your client's MCP OAuth sign-in flow.")
@@ -307,7 +307,7 @@ impl DeferredClient {
         &self,
         advertised: &McpTool,
         context: &ra_core::tool::ToolContext<'_>,
-    ) -> Result<super::approval::ProductMcpTool> {
+    ) -> Result<super::PreparedTool> {
         self.client().await?;
         let replaced = || {
             Error::tool(
@@ -352,11 +352,12 @@ impl DeferredClient {
             () = cancel.cancelled() => return Err(replaced()),
             result = catalog.bind_advertised_tool(advertised, client, &view.filter, context.run()) => result?,
         };
-        Ok(super::approval::ProductMcpTool::new(
-            Arc::new(inner),
-            view.product_policy,
-            binding.map(super::ToolCallBinding::Live),
-        ))
+        Ok(super::PreparedTool {
+            tool: Arc::new(inner),
+            metadata: view.metadata,
+            binding: binding
+                .map(|binding| super::ToolCallBinding(super::CatalogCallBinding::Live(binding))),
+        })
     }
 }
 

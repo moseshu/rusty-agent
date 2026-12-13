@@ -371,10 +371,17 @@ impl ThreadConfigRefresh {
             .as_ref()
             .zip(readiness.as_ref())
             .map(|(discovery, readiness)| (discovery, &selection, readiness));
+        // Match the thread's handshake without forwarding discovery prompts to its user.
+        // An unattached owner declines requests on the temporary connection.
+        let discovery_owner = live.elicitation_owner.as_ref().map(|owner| {
+            Arc::new(crate::mcp::ElicitationOwner::new(
+                owner.mcp_server_extensions(),
+            ))
+        });
         let plan = mcp_plan(
             &config,
             &self.plugins,
-            None,
+            discovery_owner.as_ref(),
             live.remote_mcp.as_deref(),
             discovery,
             ExecutorMcpProjection::Published,

@@ -1,0 +1,10 @@
+[package]
+name = "it-mcp-protocol"
+description = "Integration tests for the shared MCP protocol records."
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dev-dependencies]
+ra-mcp-protocol = { path = "../../crates/ra-mcp-protocol" }
+serde_json = "1"

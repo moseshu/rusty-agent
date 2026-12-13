@@ -19,8 +19,7 @@ const OAUTH_LOCK_DIR: &str = "mcp-oauth-locks";
 const STORE_LOCK_ACQUIRE_TIMEOUT: Duration = Duration::from_mins(1);
 const STORE_LOCK_RETRY_SLEEP: Duration = Duration::from_millis(50);
 // Tests listen for this event so they prove a contender reached the real WouldBlock branch.
-pub(super) const LOCK_CONTENTION_EVENT_TARGET: &str =
-    "ra_coding::mcp::oauth::store_lock::contention";
+pub(super) const LOCK_CONTENTION_EVENT_TARGET: &str = "ra_mcp::oauth::store_lock::contention";
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum OAuthStore {
