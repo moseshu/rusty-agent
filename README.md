@@ -1,194 +1,186 @@
 # rusty-agent
 
-An agent framework written in Rust.
+[![CI](https://github.com/moseshu/rusty-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/moseshu/rusty-agent/actions/workflows/ci.yml)
+[![Windows](https://github.com/moseshu/rusty-agent/actions/workflows/windows.yml/badge.svg)](https://github.com/moseshu/rusty-agent/actions/workflows/windows.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+![MSRV 1.99.1](https://img.shields.io/badge/rustc-1.99.1-orange.svg)
 
-> **Status.** The kernel contracts, provider implementations, prompt assembly, and
-> context management (budgeting, compaction, tool-output trimming) are in place,
-> alongside the crate boundaries, error and cancellation model, logging, configuration,
-> separate test workspace, and extension-safety contracts.
-> The public API is `0.2.x`. Each crate's documentation states whether its surface is
-> `Stable`, `Evolving`, or `Internal`; a `Stable` surface changes incompatibly only in a new
-> `0.x` version, with migration notes.
+**A Rust agent framework that ports the
+[OpenAI Agents SDK](https://github.com/openai/openai-agents-python) contract and the local
+machinery of [Codex](https://github.com/openai/codex) into reusable, layered crates.**
 
-## What this is
+rusty-agent is for applications that need to own their agent loop instead of delegating it to
+a hosted runtime: the tool execution, session history, approval policy, sandboxing, and choice
+of model provider all stay in your process and under your types. A deployable agent is a single
+native binary with no interpreter or garbage collector on the execution path.
 
-A general-purpose framework for building ReAct, graph, plan-and-execute, and multi-agent
-systems. The existing `ra-coding` application consumes the framework, and `examples/`
-demonstrates its public APIs. Additional product lines are developed separately after the
-framework is complete; building a second product is outside the framework's delivery scope.
+## Highlights
 
-The goal is a high-performance agent runtime: a single-binary deployment, no
-interpreter or GC in the hot path, bounded and predictable memory under long
-runs, and concurrency that the type system makes safe rather than convention.
-The conceptual model it starts from is not new, and is credited below.
+- **The Agents SDK model, in Rust.** Agents, tools, handoffs, agents as tools, guardrails,
+  structured output, sessions, streaming, and human-in-the-loop approvals with resumable
+  checkpoints. Public contracts follow `openai-agents-python`, and its test cases are ported
+  where they apply.
+- **Model providers.** One provider-neutral model contract with adapters for OpenAI Responses,
+  OpenAI Chat Completions, Anthropic Messages, and OpenAI-compatible endpoints.
+- **Typed tools.** `#[tool]` turns a sync or async function into a tool with a generated input
+  schema and typed decoding. Approval, timeout, failure, and guardrail handling run through
+  the same lifecycle as handwritten `Tool` implementations.
+- **MCP.** Clients for stdio and Streamable HTTP, in-process tool servers, a connection runtime
+  with catalog caching and reconnection, and OAuth login whose credentials live in the OS
+  keyring, with a local file fallback.
+- **Sandboxed execution.** Local process and background-job execution with Seatbelt (macOS) and
+  bubblewrap (Linux) confinement, a Docker backend, and a Starlark command policy ported from
+  Codex `execpolicy`.
+- **Context and sessions.** Token budgeting, compaction, and bounded tool output, together with
+  durable session logs that support resume, fork, and checkpoints.
+- **Extensibility mechanisms from Codex.** Configured hooks, skills, and plugin packages. On
+  `main`, these and the MCP connection runtime are standalone crates, so agents other than the
+  bundled coding agent can use them.
+- **Reference product.** `ra-coding` is a coding agent built on the framework crates, with an
+  app-server protocol for hosting it.
 
-Use it when an application needs to own its agent loop, tool execution, session history,
-approval policy, and provider choice instead of delegating those boundaries to a hosted
-agent runtime. The framework is suitable for interactive coding agents, workflow and
-graph agents, long-running tool-using assistants, and embedded or self-hosted products.
+## Quick start
 
-### Core concepts
-
-1. **Agent runtime**: Runs model turns, dispatches tools, and settles each agent turn.
-2. **Model providers**: A shared model contract with OpenAI Responses, OpenAI Chat,
-   Anthropic Messages, and OpenAI-compatible adapters.
-3. **Tools**: Typed tool contracts, input schemas, registration, and execution dispatch.
-4. **MCP**: Model Context Protocol clients for stdio and Streamable HTTP transports, plus
-   in-process tool servers.
-5. **Prompts**: Prompt assembly, stable prefixes, cache planning, and incremental reminders.
-6. **Context management**: Context budgeting, compaction, archival, and bounded tool output.
-7. **Sessions**: Durable event records, resume, fork, and checkpoint support.
-8. **Execution**: Local processes, background jobs, and sandbox backends for tool work.
-9. **Approvals**: First-class permission checks and interrupts for human-in-the-loop flows.
-10. **Evaluation and protocol**: Replay fixtures and trace assertions, together with control
-   protocol frames and an application-server transport.
-
-Observability uses Rust `tracing` across model providers. The framework does not automatically
-send traces to OpenAI or another external service. The host application configures subscribers
-and any optional exporters; choosing a model provider does not select an observability backend.
-
-## Why Rust
-
-Agent runtimes spend much of their time coordinating fallible, concurrent work: streaming
-model responses, launching or supervising tools, enforcing approvals, preserving session
-history, and fitting a growing conversation into a context window. Rust makes those
-boundaries explicit in the program's types and ownership model.
-
-That choice is practical rather than ideological:
-
-- A deployable agent can be a single native binary, without an interpreter or a garbage
-  collector on the execution path.
-- Ownership and async types make cancellation, resource lifetime, and concurrent tool
-  execution explicit instead of relying on convention.
-- The provider-neutral core can remain a small, strongly typed contract while provider
-  wire formats, sandboxing, and product policy stay in their own layers.
-- Durable session records, bounded tool-result projections, and context compaction can be
-  implemented without silently retaining unbounded in-memory copies.
-
-Rust does not make model output deterministic or eliminate network failure. It gives the
-host application a more explicit and testable way to manage those realities.
-
-## Layering
-
-Deciding where a piece of code belongs takes two questions:
-
-| Question | If yes |
-| --- | --- |
-| Would this change for an agent in another domain? | Product content |
-| It wouldn't — but would you rewrite it for another product? | Reusable component |
-| Both answers are no | Kernel mechanism |
-
-```
-Product          ra-coding (coding agent) · third-party products
-Reusable         ra-tools (general tools) · ra-patch (V4A patches)
-Kernel           ra-runtime (loop kernel) · ra-core (types and contracts)
-Shared services  ra-model · ra-prompt · ra-context · ra-session · ra-exec · ra-mcp
-```
-
-Dependencies flow one way, enforced in CI: the kernel does not depend on reusable
-components or products, reusable components do not depend on products, and products
-have zero dependencies on each other.
-
-## Installation
-
-The crates are not published to crates.io. Depend on the ones you need from this repository
-at a release tag:
+Add the facade crate from a release tag (the crates are not on crates.io yet):
 
 ```toml
 [dependencies]
-ra-core = { git = "https://github.com/moseshu/rusty-agent", tag = "v0.3.0" }
-ra-runtime = { git = "https://github.com/moseshu/rusty-agent", tag = "v0.3.0" }
+rusty-agent = { git = "https://github.com/moseshu/rusty-agent", tag = "v0.3.0" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
-`ra-core` holds the types and contracts and `ra-runtime` runs the agent loop. Together they
-are enough for an agent with your own model and tools, as
-[`examples/minimal_agent`](examples/minimal_agent) shows. Add more crates from the same tag
-as you need them:
+Define a tool and an agent, and then run it with a configured provider:
 
-| Crate | Adds | Features |
-| --- | --- | --- |
-| `ra-model` | Model providers: OpenAI Responses and Chat, Anthropic Messages, OpenAI-compatible endpoints | `openai` (default), `anthropic`, `compat` |
-| `ra-macros` | `#[tool]` function tools and the `ToolInput` derive | — |
-| `ra-tools` | Reusable tools, and the sandbox capabilities: filesystem, shell, skills, memory, compaction | — |
-| `ra-sandbox` | Sandbox backends: unix-local and Docker | `docker` connects to a real Docker daemon; `http-sink` posts session events over HTTP |
+```rust
+use std::sync::Arc;
+use rusty_agent::prelude::*;
 
-Take every crate from the same tag. Crates from two tags are two copies of `ra-core`, and
-their types do not interoperate. The crates declare Rust 1.99.1 as their minimum supported
-version.
+/// Return a greeting for a named person.
+#[tool]
+fn greet(name: String) -> String {
+    format!("Hello, {name}!")
+}
 
-On the current checkout, `rusty-agent` provides a unified import surface and a configured
-`AgentRunner`: configure a shipped `ProviderRegistry` once, then call
-`runner.run(agent, "Hello").await?`. Optional session, context, or configuration goes through
-`runner.request(agent, input).with_session(session).run().await?`. The explicit `RunRequest`
-entry remains available. See the [basic agent example](examples/basic_agent/README.md) for
-sync, streaming, and settled-item views; the rustdoc of `AgentRunner` and `RunRequest` describes
-every entry option, including checkpoint recovery.
+async fn hello(models: ProviderRegistry) -> Result<()> {
+    let runner = AgentRunner::new(Arc::new(models));
+    let agent = AgentSpec::builder()
+        .id(AgentId::new("greeter"))
+        .name("Greeter")
+        .instructions("Greet Rust briefly. Use the greeting tool if helpful.")
+        .tool(Arc::new(greet::tool()?))
+        .build()?;
+    let result = runner.run(agent, "Greet Rust.").await?;
+    println!("{}", result.final_text());
+    Ok(())
+}
+```
+
+[`examples/basic_agent`](examples/basic_agent/README.md) shows how to build the
+`ProviderRegistry` for OpenAI Responses and how to add sessions, application context, and
+streaming. Every example has an offline mode that needs no credentials:
 
 ```bash
 cargo run -p basic_agent -- --check
 ```
 
-The [example index](examples/README.md) continues with runnable sessions, streaming,
-application context and lifecycle callbacks, handoffs, agents as tools, approval recovery, and
-guardrails, and distinguishes live provider runs from the offline checks executed in CI.
+The [example index](examples/README.md) covers function tools, structured output, sessions,
+streaming, application context, handoffs, agents as tools, approvals, and guardrails. CI runs
+every example's offline check.
 
-### Function tools
+## Project status
 
-On this checkout, `#[ra_macros::tool]` preserves a sync or async function and adds
-`function_name::tool()?` for registration through `AgentSpec::builder().tool(...)`.
-It generates argument schemas and decoding and uses the existing approval, failure,
-timeout, and guardrail lifecycle. Sync bodies run on the blocking pool.
+- **Released:** `v0.3.0`, tagged on 2026-10-22, with the kernel, providers, tools, MCP clients,
+  sessions, sandboxing, and the `rusty-agent` facade.
+- **On `main`:** ongoing extraction of the mechanisms the coding agent proved out into
+  reusable crates (`ra-plugin`, `ra-skills`, `ra-hooks`, `ra-mcp-runtime`, and their record
+  crates), together with work toward the next release.
+- **Stability:** each crate's documentation declares its public surface `Stable`, `Evolving`,
+  or `Internal`. A `Stable` surface changes incompatibly only in a new `0.x` version, and
+  [MIGRATION.md](MIGRATION.md) explains every such change.
 
-Run the [function-tool example](examples/custom_tools/README.md) without credentials:
+## Architecture
 
-```bash
-cargo run -p custom_tools -- --check
-```
+Each crate sits in one layer, and dependencies point only downward. CI enforces the direction,
+including transitive edges, against an allowlist of each crate's internal dependencies.
 
-The same example supports a shipped provider for live runs. The rustdoc of `ra_macros::tool`
-describes its options and supported types. Handwritten `Tool` implementations remain available
-for custom behavior.
+| Layer | Crates | Role |
+| --- | --- | --- |
+| Kernel | `ra-core`, `ra-runtime`, `ra-macros` | Types and contracts, the agent loop, and the `#[tool]` macros. The kernel contains no business vocabulary. |
+| Services | `ra-model`, `ra-prompt`, `ra-context`, `ra-session`, `ra-exec`, `ra-execpolicy`, `ra-sandbox`, `ra-mcp`, `ra-hooks`, `ra-plugin`, `ra-config`, `ra-protocol`, `ra-eval`, ... | Providers, prompt assembly, context management, session storage, process execution, sandboxes, MCP clients, hooks, configuration, the control protocol, and replay evaluation. |
+| Reusable components | `ra-tools`, `ra-patch`, `ra-skills`, `ra-mcp-runtime`, `rusty-agent` | General tools, V4A patches, skill loading, the MCP connection runtime, and the facade. |
+| Product | `ra-coding` | The reference coding agent. It is a consumer of the framework, not a part of it. |
 
-### Upgrading
+[`examples/minimal_agent`](examples/minimal_agent/README.md) shows that a custom model and
+tool need only `ra-core` and `ra-runtime`.
 
-[MIGRATION.md](MIGRATION.md) lists every incompatible change to a `Stable` surface and how to
-adapt, release by release. 0.2.0 takes `SessionPath` in place of `&str` for session I/O and
-builds several sandbox request types through constructors and accessors instead of public
-fields. 0.3.0, in development on `main`, is collecting further changes there as they land.
+Observability uses Rust `tracing`. The framework sends no telemetry to OpenAI or any other
+service; the host application chooses its subscribers and exporters.
+
+## Relationship to upstream
+
+rusty-agent **ports** rather than redesigns. Where `openai-agents-python` or Codex already
+implements a capability, the Rust code carries over its public surface, defaults, merge
+order, errors, and lifecycle semantics. It changes the representation only where Rust
+ownership, async execution, or persistence requires it, and documents each material
+deviation.
+
+- **openai-agents-python** (MIT) is the source for the provider-neutral framework contract.
+- **Codex** (Apache-2.0) is the source for local implementations: sandboxing, command policy,
+  MCP connections and OAuth, hooks, skills, plugins, and coding-product behavior.
+- OpenAI account machinery (ChatGPT sign-in, subscription authentication) is out of scope and is
+  not ported.
+
+Every ported file names its upstream revision in a header, and a CI gate checks those headers
+against [NOTICE](NOTICE). [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) covers the
+MIT-licensed material, including the text carried verbatim.
+
+## Engineering practices
+
+- Behavior tests live in a separate `tests/` workspace with one test host per crate, so the
+  main dependency graph contains no test-only crates.
+- `cargo xtask all` runs the repository gates: dependency layering, public API baselines and
+  extension safety, source attribution, no inline tests, schema and prompt stability, token
+  budgets, the feature matrix, the test workspace, and sandbox parity.
+- CI runs formatting, Clippy with warnings denied (default and all features), rustdoc, the
+  offline examples, the gates on Linux with Docker, a Windows job, and a `cargo-deny` audit.
 
 ## Building
 
-Requires Rust 1.99.1, pinned in `rust-toolchain.toml`.
+Requires Rust 1.99.1, which `rust-toolchain.toml` pins.
 
 ```bash
 cargo check --workspace
-```
-
-Behavior tests live in a separate `tests/` workspace, so the main dependency graph
-stays free of test-only crates. Run them, along with the repository's gates, with:
-
-```bash
 cargo xtask all
 ```
 
-A command is only confined if the platform's sandbox backend actually works — Seatbelt
-on macOS, bubblewrap on Linux. This reports what will confine commands here and then
-proves it, by writing outside the workspace and reaching for the network on purpose:
+A command is confined only if the platform's sandbox backend actually works: Seatbelt on
+macOS, bubblewrap on Linux. This command reports what will confine commands on this machine
+and then proves it by deliberately writing outside the workspace and reaching for the network:
 
 ```bash
 cargo run -p ra-cli --bin ra -- doctor sandbox
 ```
 
-It exits non-zero when it cannot conclude that this machine confines a command, and
-distinguishes "not confined" from "could not be checked" in its output.
+It exits non-zero when it cannot conclude that this machine confines a command, and its output
+distinguishes "not confined" from "could not be checked."
+
+## Upgrading
+
+[MIGRATION.md](MIGRATION.md) lists every incompatible change to a `Stable` surface and how to
+adapt, release by release. Its `Unreleased` section collects changes on `main` as they land.
+Take every crate from the same tag: crates from two tags are two copies of `ra-core`, and their
+types do not interoperate.
 
 ## Acknowledgements
 
-The provider-neutral contracts follow the
-[OpenAI Agents SDK for Python](https://github.com/openai/openai-agents-python), and much of the
-sandbox subsystem is ported from it: its modules are translated to Rust and its model-facing
-prompts are carried verbatim. That SDK is MIT-licensed; its notice and the list of what was taken
-from it are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+This project stands on two OpenAI open-source projects:
+
+- The [OpenAI Agents SDK for Python](https://github.com/openai/openai-agents-python) defines
+  the framework contract. Much of the sandbox subsystem is translated from it, and its
+  model-facing prompts are carried verbatim. Its MIT notice is in
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- [Codex](https://github.com/openai/codex) supplies the local implementation model.
+  [NOTICE](NOTICE) lists every file adapted from it and the upstream revision.
 
 ## License
 
